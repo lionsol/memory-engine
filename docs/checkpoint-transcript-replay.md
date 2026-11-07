@@ -85,4 +85,75 @@ EDi 已完成 8 个缺失日期的真实补跑；本端读取归档核对了全�
 - session-checkpoint.js 整轮 deadline 为 1800000ms（30 分钟）。
 - 外部 cron 设置为 noOutputTimeoutSeconds=900、timeoutSeconds=3600；静默超时必须大于单批 CLI 超时。外部调度配置不由 env 文件修改。
 
-新增 npm run checkpoint（调用现有 wrapper）和 npm run sync-index:incremental（调用既有索引同步且不强制重建）作为运维入口。audit 修复已同步到 extensions，相关测试 113 项通过，静态检查通过（889 个已跟踪文件），运行文件与源码逐字节一致。源码尚未提交。
+新增 npm run checkpoint（调用现有 wrapper）和 npm run sync-index:incremental（调用既有索引同步且不强制重建）作为运维入口。audit 修复已同步到 extensions，相关测试 113 项通过，静态检查通过（889 个已跟踪文件），运行文件与源码逐字节一致。此处“源码尚未提交”是当时状态；随后已提交并推送为 8cfc061。
+
+## 定时入口统一与日常承接核对（2026-11-06）
+
+本轮开始时分支为 fix/checkpoint-source-facts-20261024，HEAD=8cfc061，与本地 origin 跟踪引用一致，工作树干净。旧 workspace/plugins/memory-engine 仍是独立 Git 工作树，main 领先 origin/main 62 个提交，并保有 9 个修改文件及未跟踪内容；本轮未改动该目录。
+
+实际 Gateway 使用 /home/lionsol/.local/node24/bin/node（v24.19.0）。交互 shell 默认 Node v22.22.2 不满足当前 OpenClaw 要求，因此运维检查显式使用 Gateway 的 Node。
+
+| 任务 | 北京时间计划 | 核对及处理 |
+| --- | --- | --- |
+| Memory Engine Nightly Maintenance | 每天 02:00 | 原来从旧副本执行；现改为 Node 24 直接执行 extensions/bin/nightly-maintenance-command.cjs --dry-run，cwd 同步改为 extensions |
+| session-checkpoint | 每天 03:30 | 原已指向 extensions wrapper；保持原配置，静默超时 900 秒、总超时 3600 秒 |
+| Memory Daily Stats | 每天 04:00 | 原来从旧副本执行；现改为 Node 24 直接执行 extensions/bin/memory-stats.js |
+| memory-weekly-p2-stats | 每周日 05:00 | 原来从旧副本执行；现改为 Node 24 直接执行 extensions/bin/memory-weekly-stats.js |
+
+通过 Gateway cron edit 修改三个既有任务，并逐项回读断言：payload 仅按计划改变 argv/cwd；schedule、enabled、delivery、sessionTarget 保持原值，payload 中超时等其他字段保持原值。所有任务（含停用任务）已无旧插件路径引用。未重启 Gateway。
+
+安装目录的 nightly-maintenance-command.cjs 原来仍是旧版本，缺少 checkpoint 归档检查。已补齐该入口和 lib/checkpoint/archive-maintenance.cjs，二者与当前分支逐字节一致；其三个直接归档依赖也已核对一致。统计脚本在分支、extensions、旧副本三处原本逐字节一致，不需要覆盖。归档维护保持 --dry-run，未执行归档写入或裁剪。
+
+复现入口是 npm run ops:cron:extensions，默认只生成切换计划；显式追加 -- --apply 才修改已存在的匹配任务。该脚本通过 Gateway CLI 更新，不直接编辑调度数据库，不创建新任务。再次运行时计划应为空。当前 helper 只识别本轮三种旧命令格式，遇到其他格式会停止。
+
+### 已核实的日常运行与当前边界
+
+- 2026-11-06 03:30 自然定时运行：targetDate=2026-11-05，耗时 108970ms，退出状态 ok；1/1 批次完成，生成 5 条摘要。
+- 其结构化状态：status=valid_summary、summary_status=valid_summary、input_complete=true、core_ingestion=complete、publication_complete=true；business_complete=false。后者对应向量完成状态 limit_backlog、验证状态 unverified，不能表述为全链路完成。
+- 该次日志记录 Lance limit backlog=1805，fingerprint_column_missing。这是 03:30 当时的计数，不是本轮对当前积压量的重新测量。本轮未修改 Lance 或 schema。
+- 当时的 source snapshot 为 af4694ea401b03424f536d6638f22858efa8797e3943fc7afa6b1f83b0f40df1，archive 为 9409466f4e975326a973e62d4a60cd0b19587eacc0b55617b850944d398d8419。
+- 03:30 运行早于当天后续 replay/audit 修复；它证明日常 derived 摘要已能完成，不单独证明后续全部修复已由自然调度执行。
+- 当前 extensions wrapper 的 --check-config 返回 CONFIG_OK：derived、Codex CLI 0.163.0、gpt-6-luna/xhigh、200000/20000 字符、单批 600000ms。
+- 当前 wrapper 不传日期的 --dry-run 正确解析 targetDate=2026-11-05，读取 2 条采集记录，计划 1 批；flush 未执行，模型请求、文件写入及数据库写入均为 0。
+- 安装后的 maintenance --dry-run 成功：18 个 archive、9 条历史版本链接、36 个 projection、107 个 episode 文件（其中 18 个带 derived 引用）、202 个标记条目完成检查。semantic_correctness 仍为 NOT_CERTIFIED；未配置独立归档 backup，本次未创建 backup。
+- 下一次自然 checkpoint 为北京时间 2026-11-07 03:30，完整切换后的自然定时结果尚未发生、未验收；后续应核对该轮目标日为 11-06，以及输入、摘要发布和向量状态各自的结果。
+
+### 验证
+
+相关测试 35 项通过、1 项外部样本测试未配置而跳过，无失败。独立工作树没有 node_modules，使用已有 test/checkpoint-dependency-loader.cjs 与 MEMORY_ENGINE_TEST_DEPENDENCIES 指向 extensions 依赖后完成测试；首次直接运行因缺少 better-sqlite3 未能启动，不是功能断言失败。helper 的真实 preview/apply/回读检查通过，新脚本 Node 语法检查、静态检查（889 个已跟踪文件）和 git diff --check 通过。本轮源码改动尚未提交。
+
+## 日期归属与标题前缀修复（2026-11-07）
+
+11 月 7 日 03:30 的自然 checkpoint 实际失败：目标日为 11-06，flush 和 Core 索引成功，但 target_date_ambiguous=1 导致模型未调用，并留下 1462 字节的 incomplete 占位。02:00 maintenance 和 04:00 daily stats 已从 extensions 新入口自然运行成功；每周 stats 的切换后首轮尚待 11-08。
+
+本轮定位并修复两处问题：
+
+- 当前 Core 兼容表没有 event_at 或 created_at。旧回退把重索引后的 updated_at 当成事件时间，使 11-05 文件的跨条目 chunk 进入 11-06 检查；同时可能漏掉次日才索引的 11-06 文件。共享日期筛选现对标准日期 smart-add 路径使用来源业务日期，精度仅到日；其他路径保留旧时间筛选。有 event_at 或 created_at 时仍优先使用事件时间，NULL event_at 不回退。此修复同时用于对账候选和数据库原文采集。
+- 11-06 的首个 chunk 为第 1–30 行，唯一 session_flush 条目从第 3 行开始；固定的 Smart Added Memory 标题和空行不再制造歧义。纯固定标题不进入原文条目；未知前缀及跨条目 chunk 仍报告歧义。
+
+相关 120 项测试全部通过，静态检查通过（889 个已跟踪文件），git diff --check 通过。同步前后的真实只读检查均确认：11-06 有 22 个目标 chunk，22 个可映射，0 个歧义。旧测试中 dry-run 会 flush、以及缺少空白天只读采集步骤的顺序预期已同步更新。
+
+两个运行文件已安装到 extensions，与已测试源码逐字节一致。旧版回退副本保存在安装目录 runtime-backups/checkpoint-source-date-20261107/，两个 SHA-256 均与 Git 8cfc061 一致；安装后新 SHA-256 为：
+
+- raw-log-db-collector.js：c516db3c3cf0e3718d6acb3aece9ce514748b01f0166df969a58ec5e0a200c68
+- session-flush-reconciliation.js：c461c400ad7c6782602b6437d7b299e0e29c43310747ff089803d2a9d0f1608d
+
+安装后的 --check-config 为 CONFIG_OK，仍是 derived / Codex CLI 0.163.0 / gpt-6-luna xhigh，输入 200000、输出 20000 字符，单批超时 600000ms。无需重启 Gateway，定时任务每次启动新 Node 读取安装文件。
+
+### 11-06 手动重试结果
+
+通过安装目录日常 wrapper 显式传入 --target-date 2026-11-06 重试。客户端调用超时后，后台进程继续运行；本轮先查进程再查产物，没有重复启动模型。14:30 的落盘结果为：
+
+- episode 由 1462 字节占位变为 10157 字节，生成 12 条有损摘要。
+- 1/1 批完成，模型调用 1 次，复用 0 次，输入 38184 字符、23 个来源。
+- 原文快照：5974e0c93640ed4ffe791548e1d3b9c9eedd540fcc470ec69cc5bbdb3a3eb77a
+- 摘要归档：110082de353c0e2a2b2d810f5a17ff8310663fe2f6179ef5dca85859270d3bc6
+- 批次 job：c03175832531f9f8c831a07e58fc13d1e4bbacceb41ace43409879d7016fbb2b
+- 归档维护 --dry-run 正常退出；semantic_correctness 继续为 NOT_CERTIFIED。
+- 增量索引同步成功：183 个文件已索引，更新 1 个文件，未强制重建。Core 查询确认该 episode 的 15 个 chunk 包含新归档的全部 12 个条目引用。
+
+原调用的最终 stdout 因客户端超时未完整取回，因此本轮不声明最终向量完成状态或 business_complete=true。Lance 积压和 fingerprint 缺列继续单独处理。此次为手动重试；完整修复后的下一次自然 checkpoint 是 11-08 03:30，仍需核对。
+
+本轮源码改动尚未提交。
+
+事实边界不变：checkpoint 曾停用的具体时间和原因未知；跨日误写的具体调用入口未复现，不能写成根因已确定。

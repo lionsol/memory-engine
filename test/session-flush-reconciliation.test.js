@@ -1570,7 +1570,7 @@ test("scoped Lance labels truly empty input separately from a nonempty repair ba
   }
 });
 
-test("dry-run still flushes before reading but skips reconciliation and LLM", async () => {
+test("dry-run reads without flush, reconciliation, or LLM", async () => {
   const fixture = createFixture();
   const calls = [];
   try {
@@ -1600,8 +1600,8 @@ test("dry-run still flushes before reading but skips reconciliation and LLM", as
         throw new Error("dry-run must not invoke the model");
       },
     });
-    assert.deepEqual(calls, ["flush", "collect"]);
-    assert.deepEqual(result.flush, { performed: true, mayWriteSmartAddFiles: true });
+    assert.deepEqual(calls, ["collect"]);
+    assert.deepEqual(result.flush, { performed: false, mayWriteSmartAddFiles: false });
   } finally {
     fixture.cleanup();
   }
@@ -1662,8 +1662,8 @@ test("checkpoint reaches reconciliation after no-data, skipped, and timeout nigh
         },
       });
       const expected = scenario === "timeout"
-        ? ["flush", "sync", "engine", "collect", "llm", "lance", "conflicts"]
-        : ["flush", "sync", "engine", "collect", "lance", "conflicts"];
+        ? ["flush", "collect", "sync", "engine", "collect", "llm", "lance", "conflicts"]
+        : ["flush", "collect", "sync", "engine", "collect", "lance", "conflicts"];
       assert.deepEqual(order, expected, scenario);
       assert.equal(checkpointResult.businessStatus.engine_identity_repaired, 49);
       assert.equal(checkpointResult.businessStatus.engine_identity_missing_before, 49);
@@ -1748,7 +1748,7 @@ test("Core index ingress failure blocks Engine and LLM completion", async () => 
       assert.match(error.message, /Core memory index ingress incomplete/);
       return true;
     });
-    assert.deepEqual(calls, ["flush", "core_index", "collect"]);
+    assert.deepEqual(calls, ["flush", "collect", "core_index", "collect"]);
   } finally {
     fixture.cleanup();
   }
@@ -1817,7 +1817,7 @@ test("Core query error preserves unknown target coverage counts and blocks Engin
       matched_fingerprints: null,
       missing_fingerprints: null,
     });
-    assert.deepEqual(calls, ["flush", "core_index", "collect"]);
+    assert.deepEqual(calls, ["flush", "collect", "core_index", "collect"]);
   } finally {
     console.log = originalLog;
     console.error = originalError;
@@ -1870,7 +1870,7 @@ test("successful Core index invocation with failed target post-read blocks Engin
         assert.match(error.message, /Core memory index ingress incomplete/);
         return true;
       });
-      assert.deepEqual(calls, ["flush", "core_index", "collect"]);
+      assert.deepEqual(calls, ["flush", "collect", "core_index", "collect"]);
     } finally {
       fixture.cleanup();
     }
