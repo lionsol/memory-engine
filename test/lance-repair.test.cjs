@@ -29,6 +29,20 @@ async function fixture({ long = false } = {}) {
   return { root, paths, core, engine, table, close };
 }
 
+test("Core cache reuse requires exact input and model", async () => {
+  const f = await fixture({ long: true });
+  try {
+    const { readCoreEmbeddingForProjection } = require("../lib/canonical/core-embedding.cjs");
+    assert.deepEqual(readCoreEmbeddingForProjection(f.core, "a", "memory body a"), [0.1, 0.2, 0.3]);
+    assert.equal(readCoreEmbeddingForProjection(f.core, "a", "different text"), null);
+    assert.equal(readCoreEmbeddingForProjection(f.core, "a", "memory body a", "wrong-model"), null);
+    assert.equal(readCoreEmbeddingForProjection(f.core, "b", "x".repeat(2000)), null);
+    const { parseArgs } = require("../bin/repair-lance.cjs");
+    assert.throws(() => parseArgs(["--max-writes", "--apply"]), /numeric/);
+    assert.throws(() => parseArgs(["--unexpected"]), /Unknown/);
+  } finally { f.close(); }
+});
+
 test("fingerprints use persisted Float32 precision", () => {
   assert.equal(embeddingFingerprint([0.1, -0.2, 0.3]), embeddingFingerprint(Float32Array.from([0.1, -0.2, 0.3])));
 });

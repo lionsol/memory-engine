@@ -60,6 +60,20 @@ function tableExists(db, tableName) {
   ).get(tableName)?.name);
 }
 
+test("daily files counts distinct top-level date files rather than dated chunks or nested paths", () => {
+  const root = mkdtempSync(resolve(tmpdir(), "memory-stats-file-count-"));
+  const coreDbPath = createCoreFixture(root);
+  const db = new Database(coreDbPath);
+  db.prepare("INSERT INTO chunks VALUES (?, ?, 'memory', 'fixture-model', '', ?)").run("chunk-3", "memory/2026-08-31.md", Date.now());
+  db.prepare("INSERT INTO chunks VALUES (?, ?, 'memory', 'fixture-model', '', ?)").run("chunk-4", "memory/2026-08-31-notes.md", Date.now());
+  db.close();
+  const runtime = stats.resolveRuntime({ coreDbPath, engineDbPath: resolve(root, "engine.sqlite"), workspaceDir: root });
+  stats.ensureStatsTable(runtime);
+  const before = readCoreSnapshot(coreDbPath);
+  assert.equal(stats.collectActivity("2026-08-31", runtime).dailyFilesCount, 1);
+  assert.deepEqual(readCoreSnapshot(coreDbPath), before);
+});
+
 test("memory-stats observes Core read-only and persists only in Engine DB", async () => {
   const root = mkdtempSync(resolve(tmpdir(), "memory-engine-stats-ownership-"));
   const workspaceDir = resolve(root, "workspace");

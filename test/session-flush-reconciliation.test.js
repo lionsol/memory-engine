@@ -1176,6 +1176,12 @@ test("scoped Lance projects old four-column rows and handles extended fingerprin
     assert.equal(verifiedExistingResult.lance_vector_validation_complete, true);
     assert.equal(verifiedExistingResult.lance_vector_validation_state, "verified");
 
+    const corruptVector = makeLanceStub({ existingIds: [entityId], schemaColumns: extendedSchema,
+      existingFingerprints: { [entityId]: trustedFingerprint }, existingVector: [9, 9, 9] });
+    const corruptResult = await scopedLance(fixture, engine, corruptVector);
+    assert.equal(corruptResult.lance_vector_validation_state, "conflict");
+    assert.equal(corruptResult.lance_vector_validation_complete, false);
+
     const conflictingExisting = makeLanceStub({
       existingIds: [entityId],
       schemaColumns: extendedSchema,
