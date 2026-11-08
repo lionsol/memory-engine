@@ -79,6 +79,31 @@ test("old schema preview is readonly; bounded repair resumes and is idempotent",
   } finally { f.close(); }
 });
 
+test("status awaits cold Lance initialization and distinguishes a timeout", async () => {
+  const f = await fixture();
+  try {
+    await runLanceRepair({ paths: f.paths, apply: true });
+    const table = await (await lance.connect(f.paths.lancedbDir)).openTable("chunks");
+    const { createMemoryEngineExecute } = require("../lib/tools/memory-engine-actions.js");
+    const runtime = { withCoreDb: fn => fn(f.core), withEngineDb: fn => fn(f.engine), getLancedbTable: () => null };
+    let waits = 0;
+    const execute = createMemoryEngineExecute({ ...runtime, getLancedbRuntime: async ({ timeoutMs }) => {
+      waits++;
+      assert.equal(timeoutMs, 3000);
+      return { table, readyState: "ready", initError: null, timedOut: false };
+    } });
+    const status = await execute("cold-status", { action: "status" });
+    assert.equal(waits, 1);
+    assert.equal(status.lance_available, true);
+    assert.equal(status.lance_verified, 2);
+    const timedOut = await createMemoryEngineExecute({ ...runtime, getLancedbRuntime: async () =>
+      ({ table: null, readyState: "pending", timedOut: true }) })("pending-status", { action: "status" });
+    assert.equal(timedOut.lance_available, false);
+    assert.equal(timedOut.lance_error, "initialization_timeout");
+    assert.equal(timedOut.lance_verified, undefined);
+  } finally { f.close(); }
+});
+
 test("actual vector corruption cannot pass via matching metadata", async () => {
   const f = await fixture();
   try {
