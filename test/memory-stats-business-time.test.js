@@ -96,7 +96,7 @@ test("memory-stats date helper uses the injected business timezone, not host loc
   assert.equal(stats.todayDateStr(instant, "UTC"), "2026-05-26");
 });
 
-test("yesterday_new uses an inclusive-exclusive previous business-day range", () => {
+test("yesterday_updated uses an inclusive-exclusive previous business-day range", () => {
   const root = makeRoot();
   const coreDbPath = resolve(root, "core.sqlite");
   const engineDbPath = resolve(root, "engine", "engine.sqlite");
@@ -119,7 +119,7 @@ test("yesterday_new uses an inclusive-exclusive previous business-day range", ()
     });
     stats.ensureStatsTable(runtime);
     const result = stats.collectWriteTriggers(targetDate, runtime);
-    assert.equal(result.yesterdayNew, 2);
+    assert.equal(result.yesterdayUpdated, 2);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

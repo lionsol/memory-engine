@@ -74,40 +74,7 @@ function readKnowledgeGraph() {
 }
 
 function status(coreDb, engineDb) {
-  const coreIds = coreDb.prepare('SELECT id FROM chunks').all().map(row => String(row.id));
-  const confidence = engineDb.prepare([
-    'SELECT COUNT(*) AS total,',
-    'SUM(is_archived) AS archived,',
-    'SUM(is_protected) AS protected,',
-    'SUM(conflict_flag) AS conflicted,',
-    'ROUND(AVG(confidence), 4) AS avg_confidence,',
-    'ROUND(AVG(base_tau), 2) AS avg_tau,',
-    'ROUND(AVG(hit_count), 2) AS avg_hits',
-    'FROM memory_confidence',
-  ].join(' ')).get();
-  const byCategory = engineDb.prepare([
-    'SELECT category, COUNT(*) AS count',
-    'FROM memory_confidence',
-    'WHERE is_archived = 0',
-    'GROUP BY category',
-    'ORDER BY count DESC',
-  ].join(' ')).all();
-  const tracked = new Set(
-    engineDb.prepare('SELECT chunk_id FROM memory_confidence').all().map(row => String(row.chunk_id)),
-  );
-  const missingCount = coreIds.reduce((count, id) => count + (tracked.has(id) ? 0 : 1), 0);
-  return {
-    chunks_total: coreIds.length,
-    confidence_tracked: confidence.total || 0,
-    archived: confidence.archived || 0,
-    protected: confidence.protected || 0,
-    conflicted: confidence.conflicted || 0,
-    avg_confidence: confidence.avg_confidence || 0,
-    avg_tau: confidence.avg_tau || 0,
-    avg_hits: confidence.avg_hits || 0,
-    chunks_missing_confidence: missingCount,
-    by_category: byCategory,
-  };
+  return require('../lib/storage-status.cjs').collectManagedStatus(coreDb, engineDb);
 }
 
 async function main() {

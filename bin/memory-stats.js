@@ -13,6 +13,7 @@ const Database = require("better-sqlite3");
 const businessTime = require("../lib/business-time.cjs");
 const { ensureCoreStoreCompatibility } = require("../lib/db/core-store.cjs");
 const { resolveMemoryEnginePaths } = require("../lib/runtime/paths.cjs");
+const storageStatus = require("../lib/storage-status.cjs");
 
 function readRuntimeConfig(configJsonPath) {
   try {
@@ -41,6 +42,7 @@ function resolveRuntime(options = {}) {
     workspaceDir: paths.workspaceDir,
     dailyDir: resolve(paths.workspaceDir, "memory"),
     statsLog: resolve(paths.workspaceDir, "memory/stats-history.md"),
+    lancedbDir: options.lancedbDir || (options.coreDbPath ? null : paths.lancedbDir),
     configJsonPath: paths.configJsonPath,
   };
   runtime.timeZone = businessTime.resolveBusinessTimeZone({
@@ -82,7 +84,10 @@ function previousBusinessDayRange(dateStr, timeZone = businessTime.DEFAULT_BUSIN
 
 function classifyTrigger(path) {
   if (!path) return "other";
-  // checkpoint (auto-save) vs agent_active (user-initiated)
+  // Path classifies the source family; it cannot establish the initiating actor.
+  if (path.startsWith("memory/smart-add/")) return "smart_add_unknown_trigger";
+  if (path.startsWith("memory/generated-smart-add/")) return "generated_smart_add";
+  if (path === "memory/stats-history.md") return "statistics";
   if (path.startsWith("memory/dreaming/")) return "checkpoint_auto";
   if (path.startsWith("memory/episodes/")) return "checkpoint_llm";
   if (path.startsWith("memory/projects/")) return "checkpoint_auto";
@@ -164,12 +169,12 @@ function collectWriteTriggers(dateStr, runtime) {
     }
 
     const { startMs, endMs } = previousBusinessDayRange(dateStr, runtime.timeZone);
-    const yesterdayNew = db.prepare(`
+    const yesterdayUpdated = db.prepare(`
       SELECT COUNT(*) FROM chunks
       WHERE source = 'memory' AND updated_at >= ? AND updated_at < ?
     `).get(startMs, endMs);
 
-    return { byTrigger, total: rows.length, yesterdayNew: yesterdayNew["COUNT(*)"] };
+    return { byTrigger, total: rows.length, yesterdayUpdated: yesterdayUpdated["COUNT(*)"] };
   });
 
   withEngineDb(runtime, db => {
@@ -177,8 +182,9 @@ function collectWriteTriggers(dateStr, runtime) {
       INSERT OR REPLACE INTO memory_daily_stats (date, metric, value, details, collected_at)
       VALUES (?, ?, ?, ?, strftime('%s','now') * 1000)
     `);
-    upsert.run(dateStr, "trigger.total", stats.total, "");
-    upsert.run(dateStr, "trigger.yesterday_new", stats.yesterdayNew, "chunks created yesterday");
+    db.prepare("DELETE FROM memory_daily_stats WHERE date = ? AND metric LIKE 'trigger.%'").run(dateStr);
+    upsert.run(dateStr, "trigger.total", stats.total, "source path families, not proven initiating actors");
+    upsert.run(dateStr, "trigger.yesterday_updated", stats.yesterdayUpdated, "chunks updated during previous business day");
 
     for (const [trigger, count] of Object.entries(stats.byTrigger)) {
       upsert.run(dateStr, `trigger.${trigger}`, count, "");
@@ -194,7 +200,7 @@ function collectActivity(dateStr, runtime) {
     const physicalChunksFrom = descriptor?.physicalChunksFrom || "chunks";
     const withEmbedding = db.prepare(`SELECT COUNT(*) FROM ${physicalChunksFrom} WHERE source = 'memory' AND embedding IS NOT NULL AND embedding != ''`).get()["COUNT(*)"];
     const total = db.prepare("SELECT COUNT(*) FROM chunks WHERE source = 'memory'").get()["COUNT(*)"];
-    const dailyFilesCount = db.prepare("SELECT COUNT(*) FROM chunks WHERE path LIKE 'memory/%-%-%.md' AND source = 'memory'").get()["COUNT(*)"];
+    const dailyFilesCount = db.prepare("SELECT COUNT(DISTINCT path) AS n FROM chunks WHERE path GLOB 'memory/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].md' AND source = 'memory'").get().n;
     const models = db.prepare("SELECT DISTINCT model FROM chunks WHERE source = 'memory' AND model != ''").all().map(r => r.model);
     const weekAgo = Date.now() - 7 * 86400000;
     const weekCount = db.prepare("SELECT COUNT(*) FROM chunks WHERE source = 'memory' AND updated_at > ?").get(weekAgo)["COUNT(*)"];
@@ -212,15 +218,42 @@ function collectActivity(dateStr, runtime) {
       INSERT OR REPLACE INTO memory_daily_stats (date, metric, value, details, collected_at)
       VALUES (?, ?, ?, ?, strftime('%s','now') * 1000)
     `);
-    upsert.run(dateStr, "health.with_embedding", stats.withEmbedding, "");
-    upsert.run(dateStr, "health.without_embedding", stats.total - stats.withEmbedding, "");
+    db.prepare("DELETE FROM memory_daily_stats WHERE date = ? AND metric IN ('health.with_embedding', 'health.without_embedding')").run(dateStr);
+    upsert.run(dateStr, "health.core_with_embedding", stats.withEmbedding, "Core stored embedding; Lance coverage is reported separately");
+    upsert.run(dateStr, "health.core_without_embedding", stats.total - stats.withEmbedding, "Core stored embedding");
     upsert.run(dateStr, "health.daily_files", stats.dailyFilesCount, "");
     upsert.run(dateStr, "health.models_count", stats.models.length, stats.models.join(","));
     upsert.run(dateStr, "health.active_7d", stats.weekCount, "chunks updated in last 7 days");
   });
 
-  console.log(`[stats] Health: ${stats.withEmbedding}/${stats.total} embedded, ${stats.models.length} models, ${stats.weekCount} active/7d`);
+  console.log(`[stats] Health: Core ${stats.withEmbedding}/${stats.total} embedded, ${stats.models.length} models, ${stats.weekCount} active/7d`);
   return stats;
+}
+
+async function collectStorage(dateStr, runtime) {
+  const rows = withCoreDb(runtime, core => withEngineDb(runtime, engine => storageStatus.readManagedRows(core, engine)));
+  const values = storageStatus.summarizeManagedRows(rows.coreRows, rows.confidenceRows, rows.identities);
+  if (runtime.lancedbDir) {
+    try {
+      const db = await require("@lancedb/lancedb").connect(runtime.lancedbDir);
+      const table = await db.openTable("chunks");
+      Object.assign(values, await storageStatus.collectLanceStatus(table, rows), { lance_available: true });
+    } catch (error) {
+      values.lance_available = false;
+      values.lance_error = String(error.message);
+    }
+  }
+  withEngineDb(runtime, db => {
+    db.prepare("DELETE FROM memory_daily_stats WHERE date = ? AND metric LIKE 'storage.%'").run(dateStr);
+    const upsert = db.prepare("INSERT OR REPLACE INTO memory_daily_stats (date, metric, value, details) VALUES (?, ?, ?, ?)");
+    for (const [key, value] of Object.entries(values)) {
+      if (typeof value === "number" || typeof value === "boolean") {
+        upsert.run(dateStr, "storage." + key, Number(value), key === "lance_available" ? values.lance_error || "" : "");
+      }
+    }
+  });
+  console.log("[stats] Storage: " + JSON.stringify(values));
+  return values;
 }
 
 function generateReport(dateStr, runtime) {
@@ -268,6 +301,11 @@ function generateReport(dateStr, runtime) {
     lines.push("");
   }
 
+  if (groups.storage) {
+    lines.push("### Core / Engine / Lance");
+    for (const s of groups.storage) lines.push(`- **${s.metric.slice(8)}**: ${s.value} ${s.details || ""}`);
+    lines.push("");
+  }
   lines.push("---\n");
   mkdirSync(runtime.dailyDir, { recursive: true });
   appendFileSync(runtime.statsLog, lines.join("\n"));
@@ -285,6 +323,7 @@ async function main(options = {}) {
   collectOverview(dateStr, runtime);
   collectWriteTriggers(dateStr, runtime);
   collectActivity(dateStr, runtime);
+  await collectStorage(dateStr, runtime);
   generateReport(dateStr, runtime);
 
   console.log("[stats] ✅ Complete");
@@ -293,6 +332,7 @@ async function main(options = {}) {
 
 module.exports = {
   classifyTrigger,
+  collectStorage,
   collectActivity,
   collectOverview,
   collectWriteTriggers,
