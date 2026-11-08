@@ -322,6 +322,7 @@ function makeLanceStub({
   schemaColumns = ["id", "text", "vector", "timestamp"],
   vectorDimension = 3,
   existingFingerprints = {},
+  existingVector = [0.1, 0.2, 0.3],
 } = {}) {
   const ids = new Set(existingIds);
   const addedIds = [];
@@ -330,7 +331,7 @@ function makeLanceStub({
   const selectCalls = [];
   const failSet = new Set(failAddIds);
   const rowsById = new Map([...ids].map(id => [id, {
-    id,
+    id, vector: existingVector,
     ...(Object.hasOwn(existingFingerprints, id) ? { embedding_fingerprint: existingFingerprints[id] } : {}),
   }]));
   const table = {
@@ -1205,9 +1206,10 @@ test("scoped Lance projects old four-column rows and handles extended fingerprin
     });
     assert.equal(extendedResult.lance_added, 1);
     assert.equal(typeof extendedWrite.state.addedRows[0].embedding_fingerprint, "string");
-    assert.equal(extendedResult.fingerprint_verification, "unverified");
+    assert.equal(extendedResult.fingerprint_verification, "verified");
     assert.equal(extendedResult.lance_membership_complete, true);
-    assert.equal(extendedResult.lance_vector_validation_complete, false);
+    assert.equal(extendedResult.lance_vector_validation_complete, true);
+    assert.equal(readEngineRows(fixture)[0].embedding_fingerprint, extendedWrite.state.addedRows[0].embedding_fingerprint);
 
     updateIdentityFingerprint(trustedFingerprint);
     const verifiedWrite = makeLanceStub({ schemaColumns: extendedSchema });

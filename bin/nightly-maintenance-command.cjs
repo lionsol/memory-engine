@@ -147,6 +147,20 @@ async function main() {
       return steps;
     });
 
+    const storage = require('../lib/storage-status.cjs');
+    const rows = withIsolatedDbs({ openCoreDbReadonly, openEngineDbIsolated }, ({ coreDb, engineDb }) =>
+      storage.readManagedRows(coreDb, engineDb));
+    result.status = storage.summarizeManagedRows(rows.coreRows, rows.confidenceRows, rows.identities);
+    try {
+      if (!existsSync(PATHS.lancedbDir)) throw new Error('Lance directory unavailable');
+      const db = await require('@lancedb/lancedb').connect(PATHS.lancedbDir);
+      const table = await db.openTable('chunks');
+      Object.assign(result.status, await storage.collectLanceStatus(table, rows), { lance_available: true });
+    } catch (error) {
+      result.status.lance_available = false;
+      result.status.lance_error = String(error.message);
+    }
+
     console.log(JSON.stringify({
       ok: true,
       dry_run: DRY_RUN,
