@@ -67,3 +67,25 @@ Core cache input/model matching, provider budgets, daily file counting and busin
 Live tool verification exposed an initialization race: status could report Lance unavailable before async initialization settled.
 Status now waits up to three seconds through the existing readiness API, distinguishes timeout/failure,
 and was reverified through the real Gateway after safe restart.
+
+## Natural hourly runs observed on 2026-11-08
+
+The eight scheduled executions at 13:45, 14:45, 15:45, 16:45, 17:45, 18:45, 19:45 and 20:45
+(Asia/Shanghai) all completed successfully. These are natural scheduled runs, separate from the initial manual trigger.
+
+| Field | Every natural run |
+| --- | --- |
+| Scheduler status / repair status | ok / complete |
+| Eligible / covered / verified | 2173 / 2173 / 2173 |
+| Missing / unverified / conflicts / duplicate members | 0 / 0 / 0 / 0 |
+| Repaired / provider calls | 0 / 0 |
+| Lance rows / preserved unmapped rows | 2787 / 614 |
+
+Observed scheduler durations ranged from 10.290 to 17.883 seconds.
+A fresh online `memory_engine(action=status)` invocation independently returned ready/available,
+membership complete and validation complete, with the same vector counts.
+
+This observation covers scheduler execution, stable verification and zero-write idempotency.
+No new eligible identities appeared during this interval, so it does not yet demonstrate natural
+post-checkpoint incremental repair. The next relevant sequence is 2026-11-09 03:30 checkpoint,
+03:45 Lance repair and 04:00 Daily Stats, all Asia/Shanghai.
