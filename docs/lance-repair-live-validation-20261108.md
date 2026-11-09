@@ -53,8 +53,7 @@ Gateway cron job:
 - Budget: 200 identities / 60-second batch budget, at most 10 provider calls
 - Actual Gateway-triggered run: `ok`, `complete=true`, zero writes and zero provider calls
 
-The next natural end-to-end session-checkpoint execution remains to be observed.
-Historical cron results were not rewritten.
+The first natural end-to-end checkpoint after repair passed on 2026-11-09, as recorded below.
 
 ## Tests and cold-start fix
 
@@ -87,5 +86,29 @@ membership complete and validation complete, with the same vector counts.
 
 This observation covers scheduler execution, stable verification and zero-write idempotency.
 No new eligible identities appeared during this interval, so it does not yet demonstrate natural
-post-checkpoint incremental repair. The next relevant sequence is 2026-11-09 03:30 checkpoint,
-03:45 Lance repair and 04:00 Daily Stats, all Asia/Shanghai.
+post-checkpoint incremental repair.
+
+## Natural end-to-end validation on 2026-11-09
+
+Times are Asia/Shanghai.
+
+| Job | Result |
+| --- | --- |
+| 03:30 session-checkpoint | `business_complete=true`, episode published for 2026-11-08. Engine inserted 2 rows and checkpoint Lance reconciliation covered all 2119 eligible rows (2117 existing, 2 added). Backlog 0, fingerprint verified, zero vector failures or conflicts. |
+| 03:45 Lance Repair | `complete=true`, 2175/2175 verified across all current managed identities, zero writes and provider calls. |
+| 04:00 Memory Daily Stats | 3293 Core chunks, 2175 current confidence matches, 2825 total Engine confidence rows, 650 historical rows outside current Core, 1118 Core chunks without confidence. Lance verification agreed at 2175/2175. |
+| 07:45 Lance Repair | Same coverage and verification, zero writes and provider calls. |
+
+The 03:30 checkpoint completed the incremental writes and verification. The hourly job confirmed convergence.
+The checkpoint still reported 230 historical ambiguous chunks.
+
+### Nightly maintenance remains in preview
+
+The 02:00 run used `--dry-run`. Its final status showed 3291 current Core chunks, 2173 current
+confidence matches, 2823 total Engine confidence rows and 1118 Core chunks without confidence.
+A subsequent read-only preview scanned 2825 rows and found 2760 archive candidates at threshold
+0.15. The status showed zero persisted archives. KG bridge reported 10 projected updates and
+conflict detection checked zero pairs.
+
+The 2026-07-02 entry in `docs/devlog.md` records why this job was frozen in dry-run after an apply
+archived 6319 rows. Enabling scheduled apply is a separate lifecycle policy decision.
