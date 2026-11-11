@@ -7,16 +7,18 @@
  * execution. No Core database is attached to the Engine connection.
  */
 
-const { existsSync, readFileSync } = require('node:fs');
+const { existsSync, readFileSync, writeFileSync } = require('node:fs');
+const { isAbsolute } = require('node:path');
 const { resolveMemoryEnginePaths } = require('../lib/runtime/paths.cjs');
 const { runCheckpointArchiveMaintenance } = require('../lib/checkpoint/archive-maintenance.cjs');
+const { archiveMemoryIdentity, isStableMemoryIdentityReady } = require('../lib/db/stable-memory-identity.cjs');
 
 const PATHS = resolveMemoryEnginePaths();
-const WORKSPACE = PATHS.workspaceDir;
 const ENGINE_DB_PATH = PATHS.engineDbPath;
 const CORE_DB_PATH = PATHS.coreDbPath;
 const KG_PATH = PATHS.kgPath;
 const ARCHIVE_THRESHOLD = Number(process.env.MEMORY_ENGINE_ARCHIVE_THRESHOLD || '0.15');
+const ARCHIVE_MAX_BATCH = Number(process.env.MEMORY_ENGINE_ARCHIVE_MAX_BATCH || '2');
 const DRY_RUN = process.argv.includes('--dry-run');
 
 function die(message) {
@@ -64,6 +66,84 @@ function recordMemoryEvent(engineDb, eventType, memoryId, source, metadata = {})
   ].join(' ')).run(eventType, memoryId || null, source, JSON.stringify(metadata));
 }
 
+function archiveReportPath(args) {
+  const flags = args.filter(arg => arg !== '--dry-run');
+  if (flags.length === 0) return null;
+  if (!DRY_RUN || flags.length !== 2 || flags[0] !== '--archive-report' || !isAbsolute(flags[1])) {
+    throw new Error('Usage: nightly-maintenance-command.cjs [--dry-run [--archive-report /absolute/path.json]]');
+  }
+  return flags[1];
+}
+
+function runArchive(coreDb, engineDb, archiveLowConfidence, nowSec, reportPath) {
+  const { scanned, ids, threshold } = archiveLowConfidence(engineDb, {
+    threshold: ARCHIVE_THRESHOLD,
+    dryRun: true,
+    shouldArchive: row => calcNightlyRealtimeConfidence(row, nowSec) < ARCHIVE_THRESHOLD,
+  });
+  const overLimit = ids.length > ARCHIVE_MAX_BATCH;
+  if (!DRY_RUN && overLimit) {
+    throw new Error(`Nightly archive blocked: ${ids.length} candidates exceed batch limit ${ARCHIVE_MAX_BATCH}`);
+  }
+
+  const schemaReady = isStableMemoryIdentityReady(engineDb);
+  const coreChunk = coreDb.prepare('SELECT path FROM chunks WHERE id = ?');
+  const confidence = engineDb.prepare('SELECT * FROM memory_confidence WHERE chunk_id = ?');
+  const identityById = schemaReady && engineDb.prepare('SELECT * FROM memory_identity WHERE entity_id = ?');
+  const bindings = schemaReady && engineDb.prepare('SELECT COUNT(*) AS count FROM memory_confidence WHERE entity_id = ?');
+  const candidates = ids.map(id => {
+    const path = coreChunk.get(id)?.path ?? null;
+    const row = confidence.get(id);
+    const identity = identityById && identityById.get(row.entity_id);
+    let blocked = null;
+    if (!path) blocked = 'missing_core_chunk';
+    else if (!schemaReady) blocked = 'stable_identity_schema_required';
+    else if (!identity || !['active', 'recovered'].includes(identity.state)
+      || identity.core_chunk_id_snapshot !== id || bindings.get(row.entity_id).count !== 1) {
+      blocked = 'stable_identity_binding_mismatch';
+    }
+    return { id, path, row, identity, blocked };
+  });
+
+  const summary = {
+    scanned,
+    candidate_count: candidates.length,
+    blocked_candidate_count: candidates.filter(candidate => candidate.blocked).length,
+    archived: 0,
+    threshold,
+    max_batch: ARCHIVE_MAX_BATCH,
+    over_limit: overLimit,
+    dry_run: DRY_RUN,
+  };
+  if (reportPath) {
+    const entries = candidates.map(({ id, path, row, identity, blocked }) => ({
+      id, path, category: row.category, entity_id: row.entity_id ?? null,
+      state: identity?.state ?? null, effective_confidence: calcNightlyRealtimeConfidence(row, nowSec), blocked,
+    }));
+    writeFileSync(reportPath, JSON.stringify({ evaluated_at: nowSec, ...summary, candidates: entries }, null, 2) + '\n', {
+      flag: 'wx', mode: 0o600,
+    });
+    summary.report_path = reportPath;
+  }
+  if (DRY_RUN) return summary;
+
+  const blocked = candidates.find(candidate => candidate.blocked);
+  if (blocked) throw new Error(`Nightly archive blocked: ${blocked.id} (${blocked.blocked})`);
+  for (const { id, path, row, identity } of candidates) {
+    const after = archiveMemoryIdentity(engineDb, row.entity_id, { nowSec });
+    if (after.state !== 'archived' || confidence.get(id).is_archived !== 1) {
+      throw new Error(`Nightly archive did not transition ${id}`);
+    }
+    recordMemoryEvent(engineDb, 'memory_archived', id, 'nightly-maintenance.archive', {
+      threshold, path,
+      before: { confidence: row, identity },
+      after: { is_archived: 1, state: 'archived', updated_at: after.updated_at },
+    });
+    summary.archived++;
+  }
+  return summary;
+}
+
 function readKnowledgeGraph() {
   if (!existsSync(KG_PATH)) return null;
   const raw = JSON.parse(readFileSync(KG_PATH, 'utf-8'));
@@ -73,12 +153,12 @@ function readKnowledgeGraph() {
   };
 }
 
-function status(coreDb, engineDb) {
-  return require('../lib/storage-status.cjs').collectManagedStatus(coreDb, engineDb);
-}
-
 async function main() {
   try {
+    const reportPath = archiveReportPath(process.argv.slice(2));
+    if (!Number.isSafeInteger(ARCHIVE_MAX_BATCH) || ARCHIVE_MAX_BATCH < 1) {
+      throw new Error('MEMORY_ENGINE_ARCHIVE_MAX_BATCH must be a positive integer');
+    }
     // Verify collected evidence (and any explicitly configured backup) before
     // opening writable lifecycle storage. A failure must not be a success event.
     const checkpointPaths = require('../lib/checkpoint/runtime').getRuntime();
@@ -101,56 +181,49 @@ async function main() {
     const nowSec = Math.floor(Date.now() / 1000);
     const knowledgeGraph = readKnowledgeGraph();
 
-    const result = withIsolatedDbs({ openCoreDbReadonly, openEngineDbIsolated }, ({ coreDb, engineDb }) => {
-      const withCoreDb = run => run(coreDb);
-      const withEngineDb = run => run(engineDb);
-      const detectConflicts = detectRelatedConflictsIsolated({
-        withCoreDb,
-        withEngineDb,
-        dryRun: DRY_RUN,
-        onFlagged(id, pairsChecked) {
-          recordMemoryEvent(engineDb, 'memory_conflict_flagged', id, 'nightly-maintenance.detect-conflicts', {
-            pairs_checked: pairsChecked,
-          });
-        },
-      });
-      const archive = archiveLowConfidence(engineDb, {
-        threshold: ARCHIVE_THRESHOLD,
-        dryRun: DRY_RUN,
-        shouldArchive: row => calcNightlyRealtimeConfidence(row, nowSec) < ARCHIVE_THRESHOLD,
-        onArchived(id) {
-          recordMemoryEvent(engineDb, 'memory_archived', id, 'nightly-maintenance.archive', {
-            threshold: ARCHIVE_THRESHOLD,
-          });
-        },
-      });
-      const kgBridge = knowledgeGraph
-        ? applyKgBridge(engineDb, {
-          ...knowledgeGraph,
-          limit: 10,
+    const storage = require('../lib/storage-status.cjs');
+    const { result, rows } = withIsolatedDbs({ openCoreDbReadonly, openEngineDbIsolated }, ({ coreDb, engineDb }) => {
+      const maintain = () => {
+        const withCoreDb = run => run(coreDb);
+        const withEngineDb = run => run(engineDb);
+        const detectConflicts = detectRelatedConflictsIsolated({
+          withCoreDb,
+          withEngineDb,
           dryRun: DRY_RUN,
-          onCompleted(metadata) {
-            recordMemoryEvent(engineDb, 'kg_bridge_synced', null, 'nightly-maintenance.kg-bridge', metadata);
+          onFlagged(id, pairsChecked) {
+            recordMemoryEvent(engineDb, 'memory_conflict_flagged', id, 'nightly-maintenance.detect-conflicts', {
+              pairs_checked: pairsChecked,
+            });
           },
-        })
-        : { skipped: true, reason: `knowledge graph not found: ${KG_PATH}`, dry_run: DRY_RUN };
-      const steps = {
-        checkpoint_archives: checkpointArchives,
-        detect_conflicts: detectConflicts,
-        archive,
-        kg_bridge: kgBridge,
-        status: status(coreDb, engineDb),
+        });
+        const archive = runArchive(coreDb, engineDb, archiveLowConfidence, nowSec, reportPath);
+        const kgBridge = knowledgeGraph
+          ? applyKgBridge(engineDb, {
+            ...knowledgeGraph,
+            limit: 10,
+            dryRun: DRY_RUN,
+            onCompleted(metadata) {
+              recordMemoryEvent(engineDb, 'kg_bridge_synced', null, 'nightly-maintenance.kg-bridge', metadata);
+            },
+          })
+          : { skipped: true, reason: `knowledge graph not found: ${KG_PATH}`, dry_run: DRY_RUN };
+        const rows = storage.readManagedRows(coreDb, engineDb);
+        const steps = {
+          checkpoint_archives: checkpointArchives,
+          detect_conflicts: detectConflicts,
+          archive,
+          kg_bridge: kgBridge,
+          status: storage.summarizeManagedRows(rows.coreRows, rows.confidenceRows, rows.identities),
+        };
+        if (!DRY_RUN) {
+          recordMemoryEvent(engineDb, 'nightly_maintenance_completed', null, 'nightly-maintenance.command', steps);
+        }
+        return { result: steps, rows };
       };
-      if (!DRY_RUN) {
-        recordMemoryEvent(engineDb, 'nightly_maintenance_completed', null, 'nightly-maintenance.command', steps);
-      }
-      return steps;
+      const transaction = engineDb.transaction(maintain);
+      return coreDb.transaction(() => DRY_RUN ? transaction() : transaction.immediate())();
     });
 
-    const storage = require('../lib/storage-status.cjs');
-    const rows = withIsolatedDbs({ openCoreDbReadonly, openEngineDbIsolated }, ({ coreDb, engineDb }) =>
-      storage.readManagedRows(coreDb, engineDb));
-    result.status = storage.summarizeManagedRows(rows.coreRows, rows.confidenceRows, rows.identities);
     try {
       if (!existsSync(PATHS.lancedbDir)) throw new Error('Lance directory unavailable');
       const db = await require('@lancedb/lancedb').connect(PATHS.lancedbDir);
@@ -168,6 +241,11 @@ async function main() {
       completed_at: new Date().toISOString(),
       engine_db: ENGINE_DB_PATH,
       core_db: CORE_DB_PATH,
+      archive_summary: {
+        candidate_count: result.archive.candidate_count,
+        archived_this_run: result.archive.archived,
+        archived_in_store: result.status.archived,
+      },
       result,
     }, null, 2));
   } catch (error) {

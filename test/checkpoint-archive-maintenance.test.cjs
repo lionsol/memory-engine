@@ -249,6 +249,12 @@ function databases(f) {
   const engine = new Database(enginePath);
   engine.exec("CREATE TABLE memory_confidence (chunk_id TEXT PRIMARY KEY,confidence REAL,last_confidence_update INTEGER,hit_count INTEGER,base_tau REAL,is_protected INTEGER,is_archived INTEGER,conflict_flag INTEGER,category TEXT,kg_data TEXT); CREATE TABLE memory_events (id INTEGER PRIMARY KEY,event_type TEXT,memory_id TEXT,source TEXT,metadata_json TEXT)");
   engine.prepare("INSERT INTO memory_confidence VALUES (?,0.01,1,0,1,0,0,0,'episodic',NULL)").run("derived-low");
+  require("../lib/db/stable-memory-identity.cjs").ensureStableMemoryIdentityTables(engine, { addConfidenceColumns: true });
+  engine.exec(`
+    UPDATE memory_confidence SET entity_id = 'derived-entity';
+    INSERT INTO memory_identity (entity_id, core_chunk_id_snapshot, state, created_at, updated_at)
+      VALUES ('derived-entity', 'derived-low', 'recovered', 1, 1);
+  `);
   engine.close();
   return { corePath, enginePath };
 }
