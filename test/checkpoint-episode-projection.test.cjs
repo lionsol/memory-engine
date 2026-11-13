@@ -40,6 +40,98 @@ function document(stored) {
     diagnostics: { derivedSummary: { archive_id: stored.archive_id,
       previous_archive_id: stored.payload.previous_archive_id } } });
 }
+
+function confidenceFixture(t, copies = 1) {
+  const f = fixture(t), Database = require("better-sqlite3");
+  const workspaceDir = path.join(f.root, "workspace"), memoryDir = path.join(workspaceDir, "memory");
+  fs.mkdirSync(path.join(memoryDir, "episodes"), { recursive: true });
+  for (const name of ["checkpoint-archives", projections.ROOT]) {
+    fs.cpSync(path.join(f.root, name), path.join(memoryDir, name), { recursive: true });
+  }
+  const episode = path.join(workspaceDir, EPISODE);
+  fs.writeFileSync(episode, f.text);
+  const coreDbPath = path.join(f.root, "core.sqlite"), engineDbPath = path.join(f.root, "engine.sqlite");
+  const core = new Database(coreDbPath);
+  core.exec("CREATE TABLE chunks (id TEXT PRIMARY KEY,path TEXT,source TEXT,hash TEXT,text TEXT,start_line INTEGER,end_line INTEGER,model TEXT,embedding TEXT,updated_at INTEGER)");
+  const stable = require("../lib/db/stable-memory-identity.cjs");
+  const info = projections.verifyProjection(f.doc, f.stored), line = info.itemLines[1].line, text = info.lines[line - 1];
+  const insert = core.prepare("INSERT INTO chunks VALUES (?,?,?,?,?,?,?,?,?,?)");
+  const vector = JSON.stringify(Array(stable.DEFAULT_EMBEDDING_DIMENSION).fill(0.1));
+  for (let index = 0; index < copies; index++) {
+    insert.run(hash("summary-" + index), EPISODE, "core", hash(text), text, line, line, stable.DEFAULT_EMBEDDING_MODEL, vector, 1);
+  }
+  insert.run(hash("header"), EPISODE, "core", hash("# Episode"), "# Episode", 1, 1, stable.DEFAULT_EMBEDDING_MODEL, vector, 1);
+  insert.run(hash("stale"), EPISODE, "core", hash(text + "changed"), text + "changed", line, line, stable.DEFAULT_EMBEDDING_MODEL, vector, 1);
+  insert.run(hash("bad-vector"), EPISODE, "core", hash(text), text, line, line, stable.DEFAULT_EMBEDDING_MODEL, "[0]", 1);
+  core.close();
+  const engine = new Database(engineDbPath);
+  engine.exec(`
+    CREATE TABLE memory_confidence (
+      chunk_id TEXT PRIMARY KEY,initial_confidence REAL,confidence REAL,last_confidence_update INTEGER,
+      hit_count INTEGER DEFAULT 0,base_tau REAL,is_protected INTEGER DEFAULT 0,is_archived INTEGER DEFAULT 0,
+      conflict_flag INTEGER DEFAULT 0,category TEXT,kg_data TEXT);
+    CREATE TABLE memory_events (id INTEGER PRIMARY KEY,event_type TEXT,memory_id TEXT,source TEXT,metadata_json TEXT);
+  `);
+  stable.ensureStableMemoryIdentityTables(engine, { addConfidenceColumns: true });
+  engine.close();
+  return { ...f, episode, coreDbPath, engineDbPath, paths: { workspaceDir, coreDbPath, engineDbPath } };
+}
+
+test("indexed published episode metadata is repaired once and dry-run preserves DB bytes", t => {
+  const f = confidenceFixture(t), Database = require("better-sqlite3");
+  const { reconcileEpisodeConfidence } = require("../lib/checkpoint/episode-confidence-reconciliation.cjs");
+  const before = fs.readFileSync(f.engineDbPath), core = fs.readFileSync(f.coreDbPath);
+  const preview = reconcileEpisodeConfidence({ paths: f.paths });
+  assert.equal(preview.eligible, 1);
+  assert.equal(preview.initialized, 0);
+  assert.deepEqual(fs.readFileSync(f.engineDbPath), before);
+  const applied = reconcileEpisodeConfidence({ apply: true, paths: f.paths });
+  assert.equal(applied.initialized, 1);
+  assert.equal(applied.remaining, 0);
+  const db = new Database(f.engineDbPath);
+  t.after(() => db.close());
+  assert.equal(db.prepare("SELECT last_confidence_update FROM memory_confidence").pluck().get(), Date.parse(f.stored.payload.created_at) / 1000);
+  db.exec("UPDATE memory_confidence SET hit_count=2,confidence=0.9");
+  assert.equal(reconcileEpisodeConfidence({ apply: true, paths: f.paths }).initialized, 0);
+  assert.equal(db.prepare("SELECT hit_count FROM memory_confidence").pluck().get(), 2);
+  assert.equal(db.prepare("SELECT confidence FROM memory_confidence").pluck().get(), 0.9);
+  assert.equal(db.prepare("SELECT COUNT(*) FROM memory_events").pluck().get(), 1);
+  assert.equal(db.prepare("SELECT COUNT(*) FROM memory_identity WHERE state='active'").pluck().get(), 1);
+  assert.deepEqual(fs.readFileSync(f.coreDbPath), core);
+});
+
+test("episode metadata recovery is bounded and resumes without losing candidates", t => {
+  const f = confidenceFixture(t, 3);
+  const { reconcileEpisodeConfidence } = require("../lib/checkpoint/episode-confidence-reconciliation.cjs");
+  for (const remaining of [2, 1, 0]) {
+    const result = reconcileEpisodeConfidence({ apply: true, maxChunks: 1, paths: f.paths });
+    assert.equal(result.initialized, 1);
+    assert.equal(result.remaining, remaining);
+  }
+  assert.equal(reconcileEpisodeConfidence({ apply: true, maxChunks: 1, paths: f.paths }).initialized, 0);
+});
+
+
+test("episode confidence recovery follows the configured memory directory", t => {
+  const f = confidenceFixture(t);
+  const { reconcileEpisodeConfidence } = require("../lib/checkpoint/episode-confidence-reconciliation.cjs");
+  const memoryDir = path.join(f.root, "custom-memory");
+  fs.renameSync(path.join(f.paths.workspaceDir, "memory"), memoryDir);
+  const result = reconcileEpisodeConfidence({ apply: true,
+    paths: { ...f.paths, memoryDir, episodesDir: path.join(memoryDir, "episodes") } });
+  assert.equal(result.initialized, 1);
+});
+
+test("episode metadata recovery rejects a changed source and corrupted published evidence", t => {
+  const f = confidenceFixture(t);
+  const { reconcileEpisodeConfidence } = require("../lib/checkpoint/episode-confidence-reconciliation.cjs");
+  fs.appendFileSync(f.episode, "\nchanged");
+  assert.equal(reconcileEpisodeConfidence({ apply: true, paths: f.paths }).initialized, 0);
+  const file = path.join(f.paths.workspaceDir, "memory", projections.ROOT, DATE, f.doc.projection_id + ".json");
+  fs.writeFileSync(file, "{}");
+  assert.throws(() => reconcileEpisodeConfidence({ apply: true, paths: f.paths }), { code: "derived_projection_integrity" });
+});
+
 test("projection snapshots are immutable, byte exact and preserve all publication diagnostics", t => {
   const f = fixture(t), file = path.join(f.root, projections.ROOT, DATE, f.doc.projection_id + ".json");
   const bytes = fs.readFileSync(file);

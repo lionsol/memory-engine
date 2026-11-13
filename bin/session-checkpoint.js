@@ -849,6 +849,21 @@ async function main(argv = process.argv.slice(2)) {
       }
     }
 
+    // Repair published episodes that became visible in Core during this ingress.
+    if (!options.dryRun && coreIngestion.status === "complete") {
+      try {
+        const runtime = getRuntime();
+        const episodeConfidence = require("../lib/checkpoint/episode-confidence-reconciliation.cjs")
+          .reconcileEpisodeConfidence({ apply: true, paths: {
+            workspaceDir: runtime.workspaceDir, memoryDir: runtime.memoryDir, episodesDir: runtime.episodesDir,
+            coreDbPath: runtime.coreDbPath, engineDbPath: runtime.engineDbPath,
+          } });
+        console.log(`[checkpoint] episode confidence reconciliation ${JSON.stringify(episodeConfidence)}`);
+      } catch (error) {
+        console.warn(`[checkpoint] episode confidence reconciliation failed: ${error.message}`);
+      }
+    }
+
     // Step 1: Gather raw logs after reconciliation so the first run can see
     // the inputs whose Engine associations were just completed.
     const rawLogs = getRuntime().readCheckpointRawLogs({
