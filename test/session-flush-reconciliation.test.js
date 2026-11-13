@@ -616,6 +616,36 @@ test("R3-shaped answer-bearing lines 80-108 are eligible", async () => {
   }
 });
 
+
+test("verified session-flush spans preserve every source entry and reject stale text", () => {
+  const path = "memory/smart-add/2026-11-11.md";
+  const source = [
+    "# Smart Added Memory", "",
+    "## 2026-11-11T1930_raw_log_first", "", "Category: raw_log", "Provenance: session_flush", "", "first body", "",
+    "## 2026-11-11T1930_raw_log_second", "", "Category: raw_log", "Provenance: session_flush", "", "second body", "",
+  ].join("\n");
+  const endLine = parseCanonicalSmartAddBlocks(source).at(-1).endLine;
+  const fixture = createFixture({
+    sourceFiles: { [path]: source },
+    coreRows: [
+      { id: "multi", path, text: source, start_line: 1, end_line: endLine },
+      { id: "stale", path, text: source + "changed", start_line: 1, end_line: endLine },
+    ],
+  });
+  try {
+    const result = collectEligibleSessionFlushCoreRows({
+      getRuntimeImpl: () => ({ workspaceDir: fixture.workspaceDir }),
+      withCoreDb: fn => isolatedDbs.withCoreDbReadonly(fn, { coreDbPath: fixture.coreDbPath }),
+    });
+    assert.equal(result.eligible_session_flush, 1);
+    assert.equal(result.multi_entry_chunk_count, 1);
+    assert.equal(result.ambiguous_chunk_count, 1);
+    assert.deepEqual(result.eligibleCoreRows[0].source_entry_ids, [
+      "2026-11-11T1930_raw_log_first", "2026-11-11T1930_raw_log_second",
+    ]);
+  } finally { fixture.cleanup(); }
+});
+
 test("canonical boundaries ignore nested H2 headings and keep cross-entry chunks ambiguous", () => {
   const source = makeNestedCanonicalEntriesSource();
   const blocks = parseCanonicalSmartAddBlocks(source.content);
