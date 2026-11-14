@@ -40,6 +40,8 @@ function resolveRuntime(options = {}) {
     coreDbPath: paths.coreDbPath,
     engineDbPath: paths.engineDbPath,
     workspaceDir: paths.workspaceDir,
+    memoryDir: paths.memoryDir,
+    episodesDir: paths.episodesDir,
     dailyDir: resolve(paths.workspaceDir, "memory"),
     statsLog: resolve(paths.workspaceDir, "memory/stats-history.md"),
     lancedbDir: options.lancedbDir || (options.coreDbPath ? null : paths.lancedbDir),
@@ -231,8 +233,11 @@ function collectActivity(dateStr, runtime) {
 }
 
 async function collectStorage(dateStr, runtime) {
-  const rows = withCoreDb(runtime, core => withEngineDb(runtime, engine => storageStatus.readManagedRows(core, engine)));
-  const values = storageStatus.summarizeManagedRows(rows.coreRows, rows.confidenceRows, rows.identities);
+  const { rows, gaps } = withCoreDb(runtime, core => withEngineDb(runtime, engine => {
+    const rows = storageStatus.readManagedRows(core, engine);
+    return { rows, gaps: require("../lib/confidence-gap-status.cjs").collectConfidenceGaps(core, rows, runtime) };
+  }));
+  const values = { ...storageStatus.summarizeManagedRows(rows.coreRows, rows.confidenceRows, rows.identities), ...gaps };
   if (runtime.lancedbDir) {
     try {
       const db = await require("@lancedb/lancedb").connect(runtime.lancedbDir);

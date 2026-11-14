@@ -100,6 +100,30 @@ test("indexed published episode metadata is repaired once and dry-run preserves 
   assert.deepEqual(fs.readFileSync(f.coreDbPath), core);
 });
 
+test("storage gap reasons distinguish pending summaries, headers, slices and corrupt evidence", t => {
+  const f = confidenceFixture(t), Database = require("better-sqlite3");
+  const { collectConfidenceGaps } = require("../lib/confidence-gap-status.cjs");
+  const setup = new Database(f.coreDbPath);
+  setup.prepare("UPDATE chunks SET text=? WHERE id=?").run(f.text.split("\n")[0], hash("header"));
+  setup.prepare("UPDATE chunks SET text=?,start_line=?,end_line=? WHERE id=?")
+    .run(f.candidate.text, f.candidate.start_line, f.candidate.end_line, hash("stale"));
+  setup.close();
+  const core = new Database(f.coreDbPath, { readonly: true });
+  t.after(() => core.close());
+  const rows = { coreRows: core.prepare("SELECT id,path FROM chunks").all(), confidenceRows: [] };
+  const paths = { memoryDir: path.join(f.paths.workspaceDir, "memory") };
+  const first = collectConfidenceGaps(core, rows, paths);
+  assert.equal(first.confidence_gap_lifecycle_total, 4);
+  assert.equal(first.confidence_gap_episode_summary_pending_review, 2);
+  assert.equal(first.confidence_gap_episode_header_only, 1);
+  assert.equal(first.confidence_gap_episode_partial_chunk, 1);
+  fs.appendFileSync(f.episode, "\nchanged");
+  assert.equal(collectConfidenceGaps(core, rows, paths).confidence_gap_episode_source_projection_mismatch, 4);
+  const file = path.join(paths.memoryDir, projections.ROOT, DATE, f.doc.projection_id + ".json");
+  fs.writeFileSync(file, "{}");
+  assert.equal(collectConfidenceGaps(core, rows, paths).confidence_gap_evidence_error, 4);
+});
+
 test("episode metadata recovery is bounded and resumes without losing candidates", t => {
   const f = confidenceFixture(t, 3);
   const { reconcileEpisodeConfidence } = require("../lib/checkpoint/episode-confidence-reconciliation.cjs");

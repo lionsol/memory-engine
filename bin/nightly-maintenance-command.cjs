@@ -213,7 +213,10 @@ async function main() {
           detect_conflicts: detectConflicts,
           archive,
           kg_bridge: kgBridge,
-          status: storage.summarizeManagedRows(rows.coreRows, rows.confidenceRows, rows.identities),
+          status: {
+            ...storage.summarizeManagedRows(rows.coreRows, rows.confidenceRows, rows.identities),
+            ...require('../lib/confidence-gap-status.cjs').collectConfidenceGaps(coreDb, rows, checkpointPaths),
+          },
         };
         if (!DRY_RUN) {
           recordMemoryEvent(engineDb, 'nightly_maintenance_completed', null, 'nightly-maintenance.command', steps);

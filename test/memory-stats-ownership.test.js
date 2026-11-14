@@ -104,6 +104,10 @@ test("memory-stats observes Core read-only and persists only in Engine DB", asyn
   try {
     assert.equal(tableExists(engine, "memory_daily_stats"), true);
     assert.equal(tableExists(engine, "memory_engine_events"), false);
+    assert.equal(engine.prepare("SELECT value FROM memory_daily_stats WHERE date=? AND metric=?")
+      .pluck().get("2026-08-31", "storage.confidence_gap_lifecycle_total"), 1);
+    assert.equal(engine.prepare("SELECT value FROM memory_daily_stats WHERE date=? AND metric=?")
+      .pluck().get("2026-08-31", "storage.confidence_gap_episode_noncanonical_path"), 1);
     assert.ok(Number(engine.prepare(
       "SELECT COUNT(*) AS c FROM memory_daily_stats WHERE date = ?",
     ).get("2026-08-31")?.c) > 0);
@@ -114,4 +118,5 @@ test("memory-stats observes Core read-only and persists only in Engine DB", asyn
   const reportPath = resolve(workspaceDir, "memory/stats-history.md");
   assert.equal(existsSync(reportPath), true);
   assert.match(readFileSync(reportPath, "utf8"), /2026-08-31/);
+  assert.match(readFileSync(reportPath, "utf8"), /confidence_gap_episode_noncanonical_path/);
 });
