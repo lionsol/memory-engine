@@ -192,6 +192,11 @@
 
 - `historical_record`: **The initial memory-engine 1.1 Recall Quality sequence** was QA0 Executable Correctness & Repository Integrity Gate → Q0 production failure review → Q1 small-budget metric contract → Q2 minimal channel ablation → Q3 retrieval architecture decision, with Recall Hint v1, Statistical LTR, Shadow AutoRecall, and an Owner-only canary later. Q0 is `THEN / NOT STARTED` and classifies first loss as `WRITE_MISS`, `TRIGGER_MISS`, `CANDIDATE_MISS`, `RANK_MISS`, or `USE_MISS`; it does not yet authorize private production-case access or live telemetry. Product optimization targets complete, correct, current evidence within `3–5` injected items, including Recall-any/all@3, NDCG@3, answer-evidence coverage, staleness/conflict/pollution, and p50/p95 latency. The candidate architecture is lexical/metadata first with selective vector fallback, session/episode reconstruction, and lightweight rerank. Recall Hint is candidate-expansion/soft-weighting metadata only, never recall/skip/hard-filter authority. B6-S1 remains `PASS / CLOSED / NO REAL PROVIDER`; B6-S2/S3 are a non-blocking evaluation branch and remain `NOT AUTHORIZED`. This accepted roadmap does not change `AutoRecall=false`, production `topK=3`, the 1.0 runtime baseline, or any Gateway/config/DB/LanceDB/live-plugin state.
 
+## Checkpoint and Lance Repair closeout (2026-12-07)
+
+- F1–F3 / S5–S8 is `PASS / CLOSED` on the deployed source candidate `72dd5d61ef8839cec348af2f55282ab686e5de98`. The closeout was recorded in `a7b271e32d83844b5f867d5c86c5a3ca6bde8960`.
+- The natural checkpoint published a `valid_summary` with 2/2 batches and exit 0. Lance Repair handled 33 vectors at 03:45, bringing the backlog to zero. Historical summary recoveries preserved source snapshots and prior published versions.
+
 ## Documentation and authorization boundary
 
 - Current project/product state and exact next bounded decision belong here; accepted product sequence/branching belongs in `docs/stabilization-plan.md`; development history belongs in `docs/devlog.md` and retained reports.

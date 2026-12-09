@@ -383,6 +383,10 @@ AutoRecall broad rollout remains a separate later decision. A naturally occurrin
 
 The historical B8-A7 sustained-production-evidence and strict platform-profile rollout work remains available as design and operational reference. It is not the current roadmap and does not authorize sustained runtime, removal-gate work, or a rollout continuation.
 
+## Closed checkpoint reliability work
+
+F1–F3 / S5–S8 closed on 2026-12-07. The accepted behavior covers deferred vector limits, trusted Lance verification, bounded summary generation, resumable JSON retries and historical summary recovery. Reviewed and bounded automatic archival (A2/A3) remains a separate workstream.
+
 ## Workstreams
 
 - Retrieval correctness: preserve candidate provenance, filtering, ordering, and fallback contracts.
