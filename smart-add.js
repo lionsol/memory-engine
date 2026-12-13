@@ -5,6 +5,7 @@ import { fileURLToPath } from "url";
 import { safeRelativePath } from "./lib/path-utils.js";
 import { WORKSPACE } from "./memory-manager-runtime.js";
 import smartAddEntryContract from "./lib/smart-add-entry-contract.cjs";
+import { bindAppendedSmartAddEntry, bindExistingSmartAddEntry } from "./lib/smart-add-core-binding.js";
 import smartAddFileLock from "./lib/smart-add-file-lock.cjs";
 
 const {
@@ -131,6 +132,7 @@ export async function appendSmartAdd({
   text,
   fingerprint,
   provenance = "agent_smart_add",
+  bindCore = false,
   syncCli,
   syncCliForce = true,
   syncCliQuiet = true,
@@ -153,15 +155,22 @@ export async function appendSmartAdd({
     const existed = existsSync(filePath);
     const existingContent = existed ? readFileSync(filePath, "utf8") : "";
     const fingerprints = extractSmartAddFingerprints(existingContent);
-    if (fingerprints.has(canonicalFingerprint)) {
-      return { appended: false, reason: "fingerprint" };
+    const duplicateReason = fingerprints.has(canonicalFingerprint)
+      ? "fingerprint"
+      : (hasLegacyTextDuplicate(existingContent, cleanText) ? "legacy-text" : null);
+    if (duplicateReason) {
+      const binding = bindCore ? {
+        entry_source: bindExistingSmartAddEntry(existingContent, {
+          category: cat,
+          isProtected: protectedValue,
+          text: cleanText,
+          fingerprint: canonicalFingerprint,
+        }),
+      } : {};
+      return { appended: false, reason: duplicateReason, ...binding };
     }
 
-    if (hasLegacyTextDuplicate(existingContent, cleanText)) {
-      return { appended: false, reason: "legacy-text" };
-    }
-
-    const header = existed ? "" : "# Smart Added Memory\n\n";
+    const header = existed ? "\n" : "# Smart Added Memory\n\n";
     const entry = renderSmartAddEntry({
       entryId,
       category: cat,
@@ -170,13 +179,14 @@ export async function appendSmartAdd({
       text: cleanText,
       fingerprint: canonicalFingerprint,
     });
-    appendFileSync(filePath, header ? `${header}${entry}` : `\n${entry}`);
-    return { appended: true };
+    appendFileSync(filePath, `${header}${entry}`);
+    const binding = bindCore ? { entry_source: bindAppendedSmartAddEntry(existingContent + header, entry) } : {};
+    return { appended: true, ...binding };
   });
-  if (!appendResult.appended) return appendResult;
+  if (!appendResult.appended && !appendResult.entry_source) return appendResult;
 
   const shouldSync = typeof syncCli === "boolean" ? syncCli : shouldAutoSyncPath(filePath);
-  if (!shouldSync) return { appended: true };
+  if (!shouldSync) return appendResult;
   let sync;
   try {
     sync = typeof syncRunner === "function"
@@ -197,7 +207,12 @@ export async function appendSmartAdd({
         syncCliRunner,
       });
   } catch (error) {
-    sync = { ok: false, error: normalizeSyncError(error) };
+    sync = {
+      ok: false,
+      error: normalizeSyncError(error),
+      ...(error?.index_sync_stage ? { failure_stage: error.index_sync_stage } : {}),
+      ...(/^[A-Z][A-Z0-9_]{0,79}$/.test(error?.code || "") ? { failure_code: error.code } : {}),
+    };
   }
-  return { appended: true, sync };
+  return { ...appendResult, sync };
 }

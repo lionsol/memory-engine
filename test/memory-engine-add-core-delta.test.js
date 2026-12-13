@@ -116,6 +116,7 @@ function createDeltaHarness({
     getLancedbTable: () => {
       lanceTableCalls += 1;
       const table = {
+        async schema() { return { fields: [{ name: "embedding_fingerprint" }] }; },
         query() {
           let predicate = "";
           const query = {
@@ -494,6 +495,6 @@ test("memory_engine.add source uses Core identity delta instead of Engine-row ab
   const source = readFileSync(new URL("../lib/tools/memory-engine-actions.js", import.meta.url), "utf8");
 
   assert.match(source, /function readCoreChunkIdsForPath/);
-  assert.match(source, /const newCoreRows = afterRows\.filter\(row => !beforeIds\.has\(String\(row\.id\)\)\)/);
+  assert.match(source, /selectSmartAddCoreRows\(afterRows, entrySource\)/);
   assert.doesNotMatch(source, /const newChunks = indexedChunks\.filter\(row => !exists\.get\(row\.id\)\)/);
 });

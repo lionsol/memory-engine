@@ -15,6 +15,7 @@
   },
   "scripts": {
     "check": "node bin/static-check.js",
+    "check:native": "node bin/check-native-runtime.js",
     "test": "node --test",
     "test:integrity": "node bin/test-integrity-check.js",
     "review": "node bin/review-gate.js",
@@ -59,6 +60,9 @@
     "version:status": "node bin/version-status.js",
     "version:check": "node bin/version-status.js --check",
     "sync-index": "node bin/sync-memory-index.js --force",
+    "sync-index:incremental": "node bin/sync-memory-index.js",
+    "checkpoint": "bash bin/run-session-checkpoint-direct.sh",
+    "ops:lance:repair": "node bin/repair-lance.cjs",
     "benchmark:q5:b3-analysis-plan": "node bin/run-q5-b3-fixed-pool-analysis-plan-v1.mjs"
   }
 }

@@ -1,3 +1,10 @@
+## 2026-12-07
+
+### Checkpoint and Lance Repair closeout
+
+- Accepted `72dd5d6` for F1–F3 / S5–S8, with closeout evidence recorded in `a7b271e`. The 12-05 and 11-30 recoveries published valid summaries with zero missing evidence references. The next natural checkpoint completed 2/2 batches and exited zero, with vector maintenance subsequently reaching zero backlog.
+- The mainline integration carries the checkpoint and Lance runtime dependencies from `643b8ce` and the repair commits `2bc2bd4`, `0858067`, `3f7a96f`, `5f84a93`, `c58242a`, `75d0e7b` and `72dd5d6`. Stable vector identity resolution retains the existing mainline search controls.
+
 ## 2026-08-28
 
 ### Benchmark v1 B5-S1 LoCoMo lexical full baseline

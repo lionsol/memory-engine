@@ -88,6 +88,7 @@ export default definePluginEntry({
     const backfillConfidenceForIndexedChunks = createBackfillConfidenceForIndexedChunks({
       catParams,
       inferCategoryFromChunk,
+      memoryRoot: paths.workspaceDir,
       withCoreDb,
       withEngineDb: withEngineDbWritable,
     });
@@ -224,6 +225,7 @@ export default definePluginEntry({
     const executeMemoryEngineGet = createMemoryEngineGetExecute({
       hybrid: hybridRuntimeContext,
       get: {
+        memoryDir: paths.memoryDir,
         withCoreDb,
         withEngineDb: withEngineDbReadonly,
         onMemoryEngineGetSuccess: autoRecallLifecycle.onMemoryEngineGetSuccess,

@@ -277,7 +277,7 @@ test("resolveCheckpointLlmRequestConfig returns default request budget values", 
 
   assert.deepEqual(resolved, {
     maxInputChars: 45000,
-    maxTokens: 4096,
+    maxTokens: 8192,
     timeoutMs: 120000,
     warnings: [],
   });
@@ -311,7 +311,7 @@ test("resolveCheckpointLlmRequestConfig falls back invalid values to defaults wi
 
   assert.deepEqual(resolved, {
     maxInputChars: 45000,
-    maxTokens: 4096,
+    maxTokens: 8192,
     timeoutMs: 120000,
     warnings,
   });
@@ -333,7 +333,7 @@ test("resolveCheckpointLlmRequestConfig treats empty string as invalid", () => {
 
   assert.deepEqual(resolved, {
     maxInputChars: 45000,
-    maxTokens: 4096,
+    maxTokens: 8192,
     timeoutMs: 120000,
     warnings,
   });

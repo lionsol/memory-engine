@@ -1,9 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import Database from "better-sqlite3";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
+import { createRequire } from "node:module";
+import { buildSmartAddFingerprint, renderSmartAddEntry } from "../lib/smart-add-entry-contract.cjs";
+import { appendSmartAdd } from "../smart-add.js";
+import { createMemoryEngineExecute } from "../lib/tools/memory-engine-actions.js";
+import { calcRealtimeConf, catParams, inferCategoryFromChunk } from "../lib/memory-confidence.js";
+import { archiveLowConfidence } from "../lib/lifecycle/operations.js";
 import {
   withCoreDbReadonly,
   withEngineDbIsolated,
@@ -12,6 +18,9 @@ import {
   createBackfillConfidenceForIndexedChunks,
   createIndexSyncRuntime,
 } from "../lib/index-sync-runtime.js";
+
+const require = createRequire(import.meta.url);
+const stableIdentity = require("../lib/db/stable-memory-identity.cjs");
 
 const BATCH_SIZE = 500;
 
@@ -114,7 +123,7 @@ test("backfill inserts one missing managed chunk with the legacy field contract"
   });
   try {
     const result = createBackfill(fixture)(123);
-    assert.deepEqual(result, { scanned: 1, inserted: 1 });
+    assert.deepEqual(result, { scanned: 1, inserted: 1, stable_identity_state: "unmigrated", unknown_reindexed: 0 });
     fixture.withCoreDb(db => {
       assert.deepEqual(db.prepare("PRAGMA database_list").all().map(row => row.name), ["main"]);
       assert.throws(
@@ -155,6 +164,240 @@ test("backfill inserts one missing managed chunk with the legacy field contract"
   }
 });
 
+test("backfill excludes protected Smart Add chunks from decay and archive", () => {
+  const path = "memory/smart-add/2026-06-08.md";
+  const makeText = (id, isProtected, text) => renderSmartAddEntry({
+    entryId: id,
+    category: "raw_log",
+    isProtected,
+    text,
+  });
+  const fixture = createDbFixture({
+    coreRows: [
+      { id: "protected", path, text: makeText("p", true, "Keep this"), updated_at: 10 },
+      { id: "ordinary", path, text: makeText("o", false, "Quoted text:\nCategory: raw_log | Protected"), updated_at: 11 },
+    ],
+  });
+  try {
+    const backfill = createBackfill(fixture, {
+      inferCategoryFromChunk,
+      catParams,
+    });
+    assert.equal(backfill(123).inserted, 2);
+    assert.equal(backfill(124).inserted, 0);
+    fixture.withEngineDb(db => {
+      const rows = db.prepare("SELECT * FROM memory_confidence ORDER BY chunk_id").all();
+      const [ordinary, protectedRow] = rows;
+      const initial = catParams("raw_log", true);
+      assert.equal(ordinary.is_protected, 0);
+      assert.equal(protectedRow.is_protected, 1);
+      assert.equal(protectedRow.initial_confidence, initial.conf);
+      assert.equal(protectedRow.base_tau, initial.tau);
+      const farFuture = 123 + 86400 * 365;
+      assert.equal(calcRealtimeConf(protectedRow, farFuture), protectedRow.confidence);
+      const result = archiveLowConfidence(db, {
+        threshold: 0.15,
+        shouldArchive: row => calcRealtimeConf(row, farFuture) < 0.15,
+      });
+      assert.deepEqual(result.ids, ["ordinary"]);
+    });
+  } finally {
+    closeFixture(fixture);
+  }
+});
+
+test("migrated backfill binds headerless and overlapping chunks to protected source lines", () => {
+  const path = "memory/smart-add/2026-06-08.md";
+  const source = [
+    renderSmartAddEntry({ entryId: "p", category: "raw_log", isProtected: true, text: "Protected body" }),
+    renderSmartAddEntry({ entryId: "o", category: "preference", text: "Ordinary body" }),
+  ].join("\n");
+  const lines = source.split("\n");
+  const protectedLine = lines.indexOf("Protected body") + 1;
+  const ordinaryLine = lines.indexOf("Ordinary body") + 1;
+  const crossingEnd = lines.indexOf("## o") + 1;
+  const fixture = createDbFixture({
+    coreRows: [
+      { id: "protected-body", path, text: "Protected body", updated_at: 1 },
+      { id: "ordinary-body", path, text: "Ordinary body", updated_at: 2 },
+      { id: "crossing", path, text: lines.slice(protectedLine - 1, crossingEnd).join("\n"), updated_at: 3 },
+    ],
+  });
+
+  try {
+    const sourceFile = join(fixture.root, path);
+    mkdirSync(join(fixture.root, "memory", "smart-add"), { recursive: true });
+    writeFileSync(sourceFile, source);
+    const core = new Database(fixture.coreDbPath);
+    try {
+      core.exec("ALTER TABLE chunks ADD COLUMN start_line INTEGER; ALTER TABLE chunks ADD COLUMN end_line INTEGER");
+      const update = core.prepare("UPDATE chunks SET start_line = ?, end_line = ? WHERE id = ?");
+      update.run(protectedLine, protectedLine, "protected-body");
+      update.run(ordinaryLine, ordinaryLine, "ordinary-body");
+      update.run(protectedLine, crossingEnd, "crossing");
+    } finally {
+      core.close();
+    }
+    fixture.withEngineDb(db => stableIdentity.ensureStableMemoryIdentityTables(db));
+    const backfill = createBackfill(fixture, { memoryRoot: fixture.root, inferCategoryFromChunk, catParams });
+    assert.equal(backfill(123).inserted, 3);
+    fixture.withEngineDb(db => {
+      assert.deepEqual(db.prepare(
+        "SELECT chunk_id, category, is_protected FROM memory_confidence ORDER BY chunk_id",
+      ).all(), [
+        { chunk_id: "crossing", category: "raw_log", is_protected: 1 },
+        { chunk_id: "ordinary-body", category: "preference", is_protected: 0 },
+        { chunk_id: "protected-body", category: "raw_log", is_protected: 1 },
+      ]);
+      db.prepare("UPDATE memory_confidence SET is_protected = 0 WHERE chunk_id = 'protected-body'").run();
+    });
+    assert.equal(backfill(124).inserted, 0);
+    fixture.withEngineDb(db => {
+      assert.equal(db.prepare("SELECT is_protected FROM memory_confidence WHERE chunk_id = 'protected-body'").get().is_protected, 0);
+    });
+  } finally {
+    closeFixture(fixture);
+  }
+});
+
+test("normal Add keeps a protected entry when index backfill runs first", async () => {
+  const fixture = createDbFixture();
+  const relPath = "memory/smart-add/2026-06-08.md";
+  const sourceFile = join(fixture.root, relPath);
+  const core = new Database(fixture.coreDbPath);
+  try {
+    core.exec("ALTER TABLE chunks ADD COLUMN embedding TEXT");
+    fixture.withEngineDb(db => stableIdentity.ensureStableMemoryIdentityTables(db));
+    const backfill = createBackfill(fixture, { memoryRoot: fixture.root, inferCategoryFromChunk, catParams });
+    const sync = createRuntime({
+      fixture,
+      manager: {
+        async sync() {
+          core.prepare("INSERT INTO chunks (id, path, text, updated_at) VALUES (?, ?, ?, ?)").run(
+            "protected-add", relPath, readFileSync(sourceFile, "utf8"), 123,
+          );
+        },
+      },
+      collectIndexedFiles: () => [{ relPath, mtimeMs: 123 }],
+      readIndexedPathState: (_db, paths) => ({ paths, updatedAt: {} }),
+      backfill,
+    });
+    const execute = createMemoryEngineExecute({
+      api: { config: {} },
+      autoRouteCategory: () => "raw_log",
+      dateStrInTimeZone: () => "2026-06-08",
+      SMART_ADD_TIME_ZONE: "Asia/Shanghai",
+      resolve,
+      WORKSPACE: fixture.root,
+      SMART_ADD_DIR: "memory/smart-add",
+      buildSmartAddFingerprint,
+      appendSmartAdd: async options => {
+        const result = await appendSmartAdd({ ...options, syncCli: false });
+        return { ...result, sync: await options.syncRunner() };
+      },
+      syncIndexIfNeeded: sync,
+      catParams,
+      withCoreDb: fixture.withCoreDb,
+      withEngineDb: fixture.withEngineDb,
+      getLancedbTable: () => null,
+      recordMemoryEvent: () => {},
+    });
+    const result = await execute("protected-add", { action: "add", text: "Keep this", protected: true });
+    assert.equal(result.success, true);
+    assert.equal(result.engine_existing, 1);
+    assert.match(readFileSync(sourceFile, "utf8"), /Category: raw_log \| Protected/);
+    fixture.withEngineDb(db => {
+      assert.deepEqual(db.prepare("SELECT is_protected, category FROM memory_confidence").get(), {
+        is_protected: 1,
+        category: "raw_log",
+      });
+      assert.deepEqual(archiveLowConfidence(db, { threshold: 1, shouldArchive: () => true }).ids, []);
+    });
+  } finally {
+    core.close();
+    closeFixture(fixture);
+  }
+});
+
+test("Core reindex caller keeps uncertain old chunks out of active convergence", () => {
+  const fixture = createDbFixture({
+    coreRows: [{
+      id: "core-new-after-reindex",
+      path: "memory/smart-add/reindexed.md",
+      text: "new chunk after reindex",
+      updated_at: 20,
+    }],
+  });
+  try {
+    fixture.withEngineDb(db => {
+      stableIdentity.ensureStableMemoryIdentityTables(db, { addConfidenceColumns: true });
+      stableIdentity.migrateStableMemoryIdentity(db, {
+        manifest: [{
+          lance_id: "legacy-lance-old-before-reindex",
+          engine_memory_id: "engine-old-before-reindex",
+          core_chunk_id: "core-old-before-reindex",
+          path: "memory/smart-add/reindexed.md",
+        }],
+        nowSec: 10,
+      });
+      assert.equal(db.prepare("SELECT state FROM memory_identity WHERE core_chunk_id_snapshot = 'core-old-before-reindex'").get().state, "recovered");
+    });
+    const result = createBackfill(fixture)(123);
+    assert.equal(result.stable_identity_state, "migrated");
+    assert.equal(result.unknown_reindexed, 1);
+    fixture.withEngineDb(db => {
+      const recovered = db.prepare("SELECT entity_id, state FROM memory_identity WHERE core_chunk_id_snapshot = 'core-old-before-reindex'").get();
+      assert.equal(recovered.state, "unknown_legacy");
+      assert.equal(db.prepare("SELECT is_archived FROM memory_confidence WHERE entity_id = ?").get(recovered.entity_id).is_archived, 1);
+      assert.equal(db.prepare("SELECT state FROM memory_identity WHERE core_chunk_id_snapshot = 'core-new-after-reindex'").get().state, "active");
+      assert.equal(db.prepare("SELECT COUNT(*) AS c FROM memory_identity WHERE state IN ('active', 'recovered') AND core_chunk_id_snapshot = 'core-old-before-reindex'").get().c, 0);
+    });
+  } finally {
+    closeFixture(fixture);
+  }
+});
+
+test("index-sync reuses a migrated engine/core alias and remains idempotent", () => {
+  const fixture = createDbFixture({
+    coreRows: [{
+      id: "core-current-alias",
+      path: "memory/smart-add/alias.md",
+      text: "current core snapshot",
+      updated_at: 20,
+    }],
+  });
+  try {
+    fixture.withEngineDb(db => {
+      stableIdentity.ensureStableMemoryIdentityTables(db, { addConfidenceColumns: true });
+      stableIdentity.migrateStableMemoryIdentity(db, {
+        manifest: [{
+          lance_id: "legacy-lance-alias",
+          engine_memory_id: "engine-memory-alias",
+          core_chunk_id: "core-current-alias",
+          path: "memory/smart-add/alias.md",
+        }],
+        nowSec: 10,
+      });
+    });
+    const backfill = createBackfill(fixture);
+    const first = backfill(123);
+    const second = backfill(456);
+    assert.equal(first.inserted, 0);
+    assert.equal(second.inserted, 0);
+    fixture.withEngineDb(db => {
+      const confidence = db.prepare("SELECT chunk_id, entity_id FROM memory_confidence").all();
+      assert.equal(confidence.length, 1);
+      assert.deepEqual(confidence[0], {
+        chunk_id: "engine-memory-alias",
+        entity_id: db.prepare("SELECT entity_id FROM memory_identity WHERE core_chunk_id_snapshot = 'core-current-alias'").get().entity_id,
+      });
+      assert.equal(db.prepare("SELECT COUNT(*) AS count FROM memory_identity WHERE state IN ('active', 'recovered') AND core_chunk_id_snapshot = 'core-current-alias'").get().count, 1);
+    });
+  } finally {
+    closeFixture(fixture);
+  }
+});
+
 test("existing confidence rows are excluded regardless of archive, conflict, or category state", () => {
   const fixture = createDbFixture({
     coreRows: [{ id: "chunk-1", path: "memory/smart-add/a.md", text: "body", updated_at: 10 }],
@@ -167,7 +410,7 @@ test("existing confidence rows are excluded regardless of archive, conflict, or 
     }],
   });
   try {
-    assert.deepEqual(createBackfill(fixture)(123), { scanned: 0, inserted: 0 });
+    assert.deepEqual(createBackfill(fixture)(123), { scanned: 0, inserted: 0, stable_identity_state: "unmigrated", unknown_reindexed: 0 });
     fixture.withEngineDb(db => {
       assert.deepEqual(db.prepare("SELECT confidence, is_archived, conflict_flag, category FROM memory_confidence").get(), {
         confidence: 0.91,
@@ -192,7 +435,7 @@ test("only smart-add and episode paths participate, with unknown category fallba
     ],
   });
   try {
-    assert.deepEqual(createBackfill(fixture)(123), { scanned: 2, inserted: 2 });
+    assert.deepEqual(createBackfill(fixture)(123), { scanned: 2, inserted: 2, stable_identity_state: "unmigrated", unknown_reindexed: 0 });
     fixture.withEngineDb(db => {
       assert.deepEqual(db.prepare("SELECT chunk_id, category FROM memory_confidence ORDER BY chunk_id").all(), [
         { chunk_id: "episode", category: "episodic" },
@@ -216,7 +459,7 @@ test("applies LIMIT 500 after global Engine existence filtering", () => {
   }
   const fixture = createDbFixture({ coreRows, confidenceRows });
   try {
-    assert.deepEqual(createBackfill(fixture)(123), { scanned: 500, inserted: 500 });
+    assert.deepEqual(createBackfill(fixture)(123), { scanned: 500, inserted: 500, stable_identity_state: "unmigrated", unknown_reindexed: 0 });
     fixture.withEngineDb(db => {
       assert.equal(db.prepare("SELECT COUNT(*) AS count FROM memory_confidence WHERE chunk_id LIKE 'missing-%'").get().count, 500);
       assert.equal(db.prepare("SELECT 1 FROM memory_confidence WHERE chunk_id = 'missing-500'").get(), undefined);
@@ -239,7 +482,7 @@ test("batches Engine existence reads globally and preserves Core order", () => {
   });
   try {
     const result = createBackfill(fixture)(123);
-    assert.deepEqual(result, { scanned: 500, inserted: 500 });
+    assert.deepEqual(result, { scanned: 500, inserted: 500, stable_identity_state: "unmigrated", unknown_reindexed: 0 });
     fixture.withEngineDb(db => {
       const inserted = db.prepare("SELECT chunk_id FROM memory_confidence WHERE last_confidence_update = 123").all();
       assert.deepEqual(inserted.map(row => row.chunk_id), coreRows
@@ -262,7 +505,7 @@ test("text IDs with numeric-looking values are matched without string normalizat
     confidenceRows: [{ chunk_id: "1" }],
   });
   try {
-    assert.deepEqual(createBackfill(fixture)(123), { scanned: 2, inserted: 2 });
+    assert.deepEqual(createBackfill(fixture)(123), { scanned: 2, inserted: 2, stable_identity_state: "unmigrated", unknown_reindexed: 0 });
     fixture.withEngineDb(db => {
       assert.deepEqual(db.prepare("SELECT chunk_id FROM memory_confidence ORDER BY chunk_id").all(), [
         { chunk_id: "0001" },
@@ -295,14 +538,48 @@ test("same Core and Engine paths are rejected before backfill", () => {
   }
 });
 
+test("scoped backfill reads only missing text for the selected paths", () => {
+  const path = "memory/smart-add/new.md";
+  const fixture = createDbFixture({
+    coreRows: [
+      { id: "existing", path, text: "existing text", updated_at: 3 },
+      { id: "outside", path: "memory/smart-add/other.md", text: "outside scope", updated_at: 2 },
+      { id: "missing", path, text: "missing text", updated_at: 1 },
+    ],
+    confidenceRows: [{ chunk_id: "existing" }],
+  });
+  const textReads = [];
+  const backfill = createBackfill(fixture, {
+    withCoreDb: run => fixture.withCoreDb(db => run({
+      prepare(sql) {
+        const statement = db.prepare(sql);
+        if (!sql.includes("c.text")) return statement;
+        return { all(...ids) { textReads.push(...ids); return statement.all(...ids); } };
+      },
+    })),
+  });
+  try {
+    assert.equal(backfill(123, { paths: [path] }).inserted, 1);
+    assert.equal(backfill(124, { paths: [path] }).inserted, 0);
+    assert.deepEqual(textReads, ["missing"]);
+    fixture.withEngineDb(db => {
+      assert.deepEqual(db.prepare("SELECT chunk_id FROM memory_confidence ORDER BY chunk_id").all(), [
+        { chunk_id: "existing" }, { chunk_id: "missing" },
+      ]);
+    });
+  } finally {
+    closeFixture(fixture);
+  }
+});
+
 test("backfill is idempotent after the first insert", () => {
   const fixture = createDbFixture({
     coreRows: [{ id: "chunk-1", path: "memory/smart-add/a.md", text: "known", updated_at: 1 }],
   });
   try {
     const backfill = createBackfill(fixture);
-    assert.deepEqual(backfill(123), { scanned: 1, inserted: 1 });
-    assert.deepEqual(backfill(456), { scanned: 0, inserted: 0 });
+    assert.deepEqual(backfill(123), { scanned: 1, inserted: 1, stable_identity_state: "unmigrated", unknown_reindexed: 0 });
+    assert.deepEqual(backfill(456), { scanned: 0, inserted: 0, stable_identity_state: "unmigrated", unknown_reindexed: 0 });
   } finally {
     closeFixture(fixture);
   }
@@ -347,7 +624,10 @@ test("Core is closed before the writable Engine phase", () => {
       }),
     });
     backfill(123);
-    assert.deepEqual(events, ["core-open", "core-closed", "engine-open", "engine-closed"]);
+    assert.deepEqual(events, [
+      "core-open", "core-closed", "engine-open", "engine-closed",
+      "core-open", "core-closed", "engine-open", "engine-closed",
+    ]);
   } finally {
     closeFixture(fixture);
   }
