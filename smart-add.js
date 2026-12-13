@@ -197,7 +197,11 @@ export async function appendSmartAdd({
         syncCliRunner,
       });
   } catch (error) {
-    sync = { ok: false, error: normalizeSyncError(error) };
+    sync = {
+      ok: false,
+      error: normalizeSyncError(error),
+      ...(error?.index_sync_stage ? { failure_stage: error.index_sync_stage } : {}),
+    };
   }
   return { appended: true, sync };
 }
