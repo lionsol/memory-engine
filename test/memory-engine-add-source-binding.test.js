@@ -98,8 +98,8 @@ function createFixture(t, { simultaneous = false, crossing = false } = {}) {
     SMART_ADD_DIR: "memory/smart-add",
     buildSmartAddFingerprint,
     appendSmartAdd,
-    async syncIndexIfNeeded(_reason, { force = false } = {}) {
-      forceRequests.push(force);
+    async syncIndexIfNeeded(_reason, { force = false, backfillPaths = [] } = {}) {
+      forceRequests.push({ force, backfillPaths });
       if (rejectSync) return { synced: false, ok: false, reason: "manager_unavailable" };
       arrivals += 1;
       if (!simultaneous || arrivals === 2) {
@@ -191,7 +191,11 @@ test("metadata and partial body chunks stay pending until the complete body is i
   assert.equal(complete.derived_state, "committed");
   assert.equal(complete.needs_reconcile, false);
   assert.deepEqual([...fixture.vectors.keys()].sort(), ["raw_log-body-0", "raw_log-body-1"]);
-  assert.deepEqual(fixture.forceRequests, [false, true, true]);
+  assert.deepEqual(fixture.forceRequests, [
+    { force: false, backfillPaths: [] },
+    { force: true, backfillPaths: ["memory/smart-add/2026-12-13.md"] },
+    { force: true, backfillPaths: ["memory/smart-add/2026-12-13.md"] },
+  ]);
 });
 
 test("duplicate Add backfills the creation event after a first sync failure", async t => {

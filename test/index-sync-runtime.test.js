@@ -8,6 +8,7 @@ import { createRequire } from "node:module";
 import { buildSmartAddFingerprint, renderSmartAddEntry } from "../lib/smart-add-entry-contract.cjs";
 import { appendSmartAdd } from "../smart-add.js";
 import { createMemoryEngineExecute } from "../lib/tools/memory-engine-actions.js";
+import { collectIndexedFiles } from "../lib/sync/index-sync.js";
 import { calcRealtimeConf, catParams, inferCategoryFromChunk } from "../lib/memory-confidence.js";
 import { archiveLowConfidence } from "../lib/lifecycle/operations.js";
 import {
@@ -254,6 +255,72 @@ test("unverified Smart Add protection is deferred and reconsidered after reindex
   }
 });
 
+test("targetless forced reindex retries a deferred protected path without rescanning unrelated files", async () => {
+  const path = "memory/smart-add/repair.md";
+  const unrelated = "memory/smart-add/unrelated.md";
+  const fixture = createDbFixture({
+    coreRows: [{ id: "repair", path, text: "Category: raw_log | Protected", verbatim: true, updated_at: 1 }],
+  });
+
+  try {
+    mkdirSync(join(fixture.root, "memory", "smart-add"), { recursive: true });
+    const source = renderSmartAddEntry({
+      entryId: "repair", category: "raw_log", isProtected: true, text: "Protected memory",
+    });
+    writeFileSync(join(fixture.root, path), source);
+    writeFileSync(join(fixture.root, unrelated), "Unrelated file");
+    const scopes = [];
+    const backfill = createBackfill(fixture, { inferCategoryFromChunk, catParams });
+    let managerCalls = 0;
+    const sync = createRuntime({
+      fixture,
+      collectIndexedFiles: () => collectIndexedFiles(fixture.root, ["memory/smart-add"]),
+      readIndexedPathState: (_db, paths) => ({ paths, updatedAt: {} }),
+      backfill(now, access) {
+        scopes.push(access.paths);
+        return backfill(now, access);
+      },
+      manager: {
+        async sync() {
+          if (++managerCalls !== 2) return;
+          const core = new Database(fixture.coreDbPath);
+          try {
+            core.prepare("UPDATE chunks SET text = ? WHERE id = 'repair'").run(source);
+            core.prepare("INSERT INTO chunks VALUES (?, ?, ?, ?)").run(
+              "unrelated", unrelated, renderSmartAddEntry({
+                entryId: "unrelated", category: "raw_log", text: "Irrelevant to this repair",
+              }), 2,
+            );
+          } finally {
+            core.close();
+          }
+        },
+      },
+    });
+
+    const first = await sync("initial");
+    assert.equal(first.backfill.scanned, 1);
+    assert.equal(first.backfill.protection_pending, 1);
+    const repair = await sync("repair", { force: true });
+    assert.equal(repair.synced, true);
+    assert.deepEqual(repair.changed_paths, []);
+    assert.equal(repair.backfill.scanned, 1);
+    assert.equal(repair.backfill.inserted, 1);
+    assert.equal(repair.backfill.protection_pending ?? 0, 0);
+
+    assert.equal((await sync("fresh")).backfill.scanned, 0);
+    await sync("later repair", { force: true });
+    assert.deepEqual(scopes, [null, [path]]);
+    fixture.withEngineDb(db => {
+      assert.deepEqual(db.prepare("SELECT chunk_id, is_protected FROM memory_confidence").all(), [
+        { chunk_id: "repair", is_protected: 1 },
+      ]);
+    });
+  } finally {
+    closeFixture(fixture);
+  }
+});
+
 test("one page of unverified protection does not starve later backfill candidates", () => {
   const path = "memory/smart-add/mixed.md";
   const coreRows = Array.from({ length: BATCH_SIZE }, (_, index) => ({
@@ -264,7 +331,10 @@ test("one page of unverified protection does not starve later backfill candidate
   try {
     const backfill = createBackfill(fixture);
     assert.equal(backfill(123).protection_pending, BATCH_SIZE);
-    assert.equal(backfill(124).inserted, 1);
+    const later = backfill(124);
+    assert.equal(later.inserted, 1);
+    assert.equal(later.protection_pending, BATCH_SIZE);
+    assert.deepEqual(later.protection_pending_paths, [path]);
     fixture.withEngineDb(db => {
       assert.deepEqual(db.prepare("SELECT chunk_id FROM memory_confidence").all(), [{ chunk_id: "verified" }]);
     });

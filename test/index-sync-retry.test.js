@@ -88,6 +88,38 @@ test("an explicit index repair can sync the same file signature again", async ()
   assert.deepEqual(requests, [{ reason: "initial", force: true }, { reason: "repair", force: true }]);
 });
 
+test("concurrent forced repairs with different targets backfill both paths", async () => {
+  const firstPath = "memory/smart-add/first.md";
+  const secondPath = "memory/smart-add/second.md";
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const scopes = [];
+  let managerCalls = 0;
+  const runtime = createRuntime({
+    files: () => [firstPath, secondPath].map(relPath => ({ relPath, mtimeMs: 1 })),
+    manager: {
+      async sync() {
+        if (++managerCalls === 2) {
+          started.resolve();
+          await release.promise;
+        }
+      },
+    },
+    backfill(_now, { paths }) {
+      scopes.push(paths);
+      return { scanned: 0, inserted: 0 };
+    },
+  });
+
+  await runtime("initial");
+  const first = runtime("repair first", { force: true, backfillPaths: [firstPath] });
+  await started.promise;
+  const second = runtime("repair second", { force: true, backfillPaths: [secondPath] });
+  release.resolve();
+  await Promise.all([first, second]);
+  assert.deepEqual(scopes, [null, [firstPath], [secondPath]]);
+});
+
 test("index sync finds non-max mtime changes, restored files and deletions", async () => {
   let files = [{ relPath: "a.md", mtimeMs: 100 }, { relPath: "b.md", mtimeMs: 1, ctimeMs: 1 }];
   const runtime = createRuntime({
