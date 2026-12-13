@@ -7,7 +7,11 @@ Wants=openclaw-gateway.service
 Type=simple
 User=lionsol
 WorkingDirectory=/home/lionsol/.openclaw/workspace/plugins/memory-engine
-ExecStart=/usr/bin/node /home/lionsol/.openclaw/workspace/plugins/memory-engine/console/server.js
+# Use the same Node executable for the ABI preflight and the server.
+Environment=MEMORY_ENGINE_NODE=/home/lionsol/.local/node24/bin/node
+EnvironmentFile=-/home/lionsol/.config/memory-engine/console.env
+ExecStartPre=/usr/bin/env ${MEMORY_ENGINE_NODE} /home/lionsol/.openclaw/workspace/plugins/memory-engine/bin/check-native-runtime.js
+ExecStart=/usr/bin/env ${MEMORY_ENGINE_NODE} /home/lionsol/.openclaw/workspace/plugins/memory-engine/console/server.js
 Restart=on-failure
 RestartSec=3
 StandardOutput=append:/home/lionsol/.openclaw/memory-engine-console.log

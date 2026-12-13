@@ -15,6 +15,7 @@
   },
   "scripts": {
     "check": "node bin/static-check.js",
+    "check:native": "node bin/check-native-runtime.js",
     "test": "node --test",
     "test:integrity": "node bin/test-integrity-check.js",
     "review": "node bin/review-gate.js",
