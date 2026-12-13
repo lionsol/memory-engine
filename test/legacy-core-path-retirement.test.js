@@ -199,8 +199,11 @@ test("daily stats reads current Core dialect and writes health only to Engine", 
     const engine = new Database(layout.engineDbPath, { readonly: true, fileMustExist: true });
     try {
       assert.equal(engine.prepare(
-        "SELECT value FROM memory_daily_stats WHERE date = '2026-10-09' AND metric = 'health.with_embedding'",
+        "SELECT value FROM memory_daily_stats WHERE date = '2026-10-09' AND metric = 'health.core_with_embedding'",
       ).get().value, 1);
+      assert.equal(engine.prepare(
+        "SELECT COUNT(*) FROM memory_daily_stats WHERE date = '2026-10-09' AND metric IN ('health.with_embedding', 'health.without_embedding')",
+      ).pluck().get(), 0);
     } finally {
       engine.close();
     }
