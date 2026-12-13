@@ -74,6 +74,20 @@ test("normal Add reports pending index sync without inspecting a stale Core delt
   assert.equal(coreReads, 1);
 });
 
+test("an explicit index repair can sync the same file signature again", async () => {
+  const requests = [];
+  const runtime = createRuntime({
+    files: () => [{ relPath: "a.md", mtimeMs: 1 }],
+    manager: { async sync(options) { requests.push(options); } },
+  });
+  await runtime("initial");
+  assert.equal((await runtime("ordinary")).reason, "fresh");
+  const repair = await runtime("repair", { force: true });
+  assert.equal(repair.synced, true);
+  assert.equal(repair.force_sync, true);
+  assert.deepEqual(requests, [{ reason: "initial", force: true }, { reason: "repair", force: true }]);
+});
+
 test("index sync finds non-max mtime changes, restored files and deletions", async () => {
   let files = [{ relPath: "a.md", mtimeMs: 100 }, { relPath: "b.md", mtimeMs: 1, ctimeMs: 1 }];
   const runtime = createRuntime({

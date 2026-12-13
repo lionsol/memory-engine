@@ -180,7 +180,7 @@ export async function appendSmartAdd({
       fingerprint: canonicalFingerprint,
     });
     appendFileSync(filePath, `${header}${entry}`);
-    const binding = bindCore ? { entry_source: bindAppendedSmartAddEntry(existingContent + header, entry) } : {};
+    const binding = bindCore ? { entry_source: bindAppendedSmartAddEntry(existingContent + header, entry, cleanText) } : {};
     return { appended: true, ...binding };
   });
   if (!appendResult.appended && !appendResult.entry_source) return appendResult;
@@ -200,6 +200,8 @@ export async function appendSmartAdd({
         isProtected: protectedValue,
         text: cleanText,
         fingerprint: canonicalFingerprint,
+        deduped: !appendResult.appended,
+        entrySource: appendResult.entry_source,
       })
       : await runMemoryIndexSync({
         force: syncCliForce,
