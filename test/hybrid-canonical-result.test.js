@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import { projectHybridResultFromCanonical } from "../lib/recall/hybrid/canonical-result.js";
 import { hybridSearch } from "../lib/recall/hybrid-search.js";
+import { createAutoRecallRequestBudget } from "../lib/recall/request-budget.js";
 
 const TOP_ID = "exact-top-memory-id-01234567890123456789";
 const LOWER_ID = "exact-lower-memory-id-01234567890123456789";
@@ -306,6 +307,27 @@ test("isolated Hybrid fills a dropped canonical candidate from the bounded reser
   assert.equal(result.debug.canonical_result_projection.dropped_reasons.core_not_found, 1);
   assert.equal(result.debug.canonical_result_projection.backfill_served_count, 1);
   assert.equal(fixture.coreQueries.filter(sql => sql.includes("FROM chunks WHERE id IN")).length, 2);
+});
+
+test("an expired search budget prevents the extra Canonical projection batch", async () => {
+  const fixture = createIsolatedHybridFixture({ dropCanonicalCore: true });
+  const budget = createAutoRecallRequestBudget(10_000);
+  const requestBudget = Object.create(budget, {
+    throwIfCancelled: {
+      value(stage) {
+        if (stage === "before_canonical_backfill") budget.cancel("deadline");
+        budget.throwIfCancelled(stage);
+      },
+    },
+  });
+  try {
+    const result = await hybridSearch("x", { topK: 1 }, { ...fixture.runtime, requestBudget });
+    assert.equal(budget.isCancelled(), true);
+    assert.deepEqual(result.results, []);
+    assert.equal(fixture.coreQueries.filter(sql => sql.includes("FROM chunks WHERE id IN")).length, 1);
+  } finally {
+    budget.dispose?.();
+  }
 });
 
 test("isolated Hybrid accepts a valid external canonical result", async () => {
