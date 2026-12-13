@@ -118,7 +118,7 @@ function profile(adapter, overrides = {}) {
   };
 }
 
-test("without the internal profile, Hybrid keeps the existing result and debug shape", async () => {
+test("without the internal profile, Hybrid fills canonical failures without activating rerank", async () => {
   const fixture = createFixture();
   try {
     const runtime = createRuntime(fixture, vectorEntries());
@@ -127,7 +127,8 @@ test("without the internal profile, Hybrid keeps the existing result and debug s
 
     assert.deepEqual(first.results, second.results);
     assert.equal(first.debug.offline_rerank, undefined);
-    assert.deepEqual(first.results.map(result => result.memory_id), [IDS.a, IDS.b]);
+    assert.deepEqual(first.results.map(result => result.memory_id), [IDS.a, IDS.b, IDS.c]);
+    assert.equal(first.debug.canonical_result_projection.backfill_served_count, 1);
   } finally {
     rmSync(fixture.root, { recursive: true, force: true });
   }
