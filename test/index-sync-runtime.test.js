@@ -40,7 +40,16 @@ function createDbFixture({ coreRows = [], confidenceRows = [] } = {}) {
   const insertCore = core.prepare(
     "INSERT INTO chunks (id, path, text, updated_at) VALUES (?, ?, ?, ?)",
   );
-  for (const row of coreRows) insertCore.run(row.id, row.path, row.text, row.updated_at);
+  for (const row of coreRows) {
+    const text = row.path.startsWith("memory/smart-add/") && !row.verbatim && !row.text.startsWith("## ")
+      ? renderSmartAddEntry({
+        entryId: `fixture-${row.id}`,
+        category: row.text === "unknown" ? "raw_log" : "episodic",
+        text: row.text,
+      })
+      : row.text;
+    insertCore.run(row.id, row.path, text, row.updated_at);
+  }
   core.close();
 
   const engine = new Database(engineDbPath);
@@ -97,7 +106,7 @@ function closeFixture(fixture) {
 function createBackfill(fixture, overrides = {}) {
   return createBackfillConfidenceForIndexedChunks({
     catParams: () => ({ conf: 0.5, tau: 7 }),
-    inferCategoryFromChunk: (_path, text) => text === "unknown" ? "raw_log" : "episodic",
+    inferCategoryFromChunk: (_path, text) => (text === "unknown" || text === "Category: raw_log") ? "raw_log" : "episodic",
     withCoreDb: fixture.withCoreDb,
     withEngineDb: fixture.withEngineDb,
     ...overrides,
@@ -206,6 +215,64 @@ test("backfill excludes protected Smart Add chunks from decay and archive", () =
   }
 });
 
+test("unverified Smart Add protection is deferred and reconsidered after reindex", () => {
+  const path = "memory/smart-add/unknown.md";
+  const fixture = createDbFixture({
+    coreRows: [
+      { id: "headerless", path, text: "Category: raw_log | Protected\n\nbody", verbatim: true, updated_at: 2 },
+      { id: "body-fragment", path, text: "Body fragment without metadata", verbatim: true, updated_at: 1 },
+      { id: "truncated-category", path, text: "## cut-off\n\nCategory: raw_log", verbatim: true, updated_at: 3 },
+    ],
+  });
+  try {
+    const backfill = createBackfill(fixture, { inferCategoryFromChunk, catParams });
+    const deferred = backfill(123);
+    assert.equal(deferred.scanned, 3);
+    assert.equal(deferred.inserted, 0);
+    assert.equal(deferred.protection_pending, 3);
+    fixture.withEngineDb(db => {
+      assert.equal(db.prepare("SELECT count(*) AS count FROM memory_confidence").get().count, 0);
+    });
+    const core = new Database(fixture.coreDbPath);
+    try {
+      core.prepare("UPDATE chunks SET text = ? WHERE id = 'headerless'").run(
+        renderSmartAddEntry({ entryId: "reindexed", category: "raw_log", text: "body", isProtected: true }),
+      );
+    } finally {
+      core.close();
+    }
+    const recovered = backfill(124);
+    assert.equal(recovered.inserted, 1);
+    assert.equal(recovered.protection_pending, 2);
+    fixture.withEngineDb(db => {
+      assert.deepEqual(db.prepare("SELECT chunk_id, is_protected FROM memory_confidence").all(), [
+        { chunk_id: "headerless", is_protected: 1 },
+      ]);
+    });
+  } finally {
+    closeFixture(fixture);
+  }
+});
+
+test("one page of unverified protection does not starve later backfill candidates", () => {
+  const path = "memory/smart-add/mixed.md";
+  const coreRows = Array.from({ length: BATCH_SIZE }, (_, index) => ({
+    id: `fragment-${index}`, path, text: "Headerless text", verbatim: true, updated_at: index + 2,
+  }));
+  coreRows.push({ id: "verified", path, text: "Canonical text", updated_at: 1 });
+  const fixture = createDbFixture({ coreRows });
+  try {
+    const backfill = createBackfill(fixture);
+    assert.equal(backfill(123).protection_pending, BATCH_SIZE);
+    assert.equal(backfill(124).inserted, 1);
+    fixture.withEngineDb(db => {
+      assert.deepEqual(db.prepare("SELECT chunk_id FROM memory_confidence").all(), [{ chunk_id: "verified" }]);
+    });
+  } finally {
+    closeFixture(fixture);
+  }
+});
+
 test("migrated backfill binds headerless and overlapping chunks to protected source lines", () => {
   const path = "memory/smart-add/2026-06-08.md";
   const source = [
@@ -218,9 +285,9 @@ test("migrated backfill binds headerless and overlapping chunks to protected sou
   const crossingEnd = lines.indexOf("## o") + 1;
   const fixture = createDbFixture({
     coreRows: [
-      { id: "protected-body", path, text: "Protected body", updated_at: 1 },
-      { id: "ordinary-body", path, text: "Ordinary body", updated_at: 2 },
-      { id: "crossing", path, text: lines.slice(protectedLine - 1, crossingEnd).join("\n"), updated_at: 3 },
+      { id: "protected-body", path, text: "Protected body", verbatim: true, updated_at: 1 },
+      { id: "ordinary-body", path, text: "Ordinary body", verbatim: true, updated_at: 2 },
+      { id: "crossing", path, text: lines.slice(protectedLine - 1, crossingEnd).join("\n"), verbatim: true, updated_at: 3 },
     ],
   });
 

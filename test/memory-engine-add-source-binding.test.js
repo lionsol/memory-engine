@@ -7,6 +7,7 @@ import Database from "better-sqlite3";
 
 import { appendSmartAdd } from "../smart-add.js";
 import { ensureMemoryEngineTables } from "../lib/db/schema.js";
+import { insertMemoryEvent } from "../lib/db/events.js";
 import { createMemoryEngineExecute } from "../lib/tools/memory-engine-actions.js";
 import { parseCanonicalSmartAddBlocks } from "../lib/checkpoint/smart-add-entry-identity.js";
 import { buildSmartAddFingerprint } from "../lib/smart-add-entry-contract.cjs";
@@ -20,7 +21,11 @@ function createFixture(t, { simultaneous = false, crossing = false } = {}) {
   const engine = new Database(join(root, "engine.sqlite"));
   const vectors = new Map();
   const events = [];
+  const forceRequests = [];
   let rejectVector = false;
+  let rejectSync = false;
+  let rejectEvent = false;
+  let indexedBodyLines = null;
   let vectorAttempts = 0;
   core.exec(`CREATE TABLE chunks (
     id TEXT PRIMARY KEY, path TEXT, text TEXT, start_line INTEGER, end_line INTEGER
@@ -39,7 +44,16 @@ function createFixture(t, { simultaneous = false, crossing = false } = {}) {
     core.prepare("DELETE FROM chunks").run();
     const insert = core.prepare("INSERT INTO chunks VALUES (?, ?, ?, ?, ?)");
     for (const entry of entries) {
-      insert.run(entry.category, path, entry.raw, entry.startLine, entry.endLine);
+      if (indexedBodyLines === null) {
+        insert.run(entry.category, path, entry.raw, entry.startLine, entry.endLine);
+        continue;
+      }
+      insert.run(`${entry.category}-title`, path, lines[entry.startLine - 1], entry.startLine, entry.startLine);
+      const first = lines.indexOf("First fact");
+      for (let i = 0; i < indexedBodyLines; i += 1) {
+        const line = first + i;
+        insert.run(`${entry.category}-body-${i}`, path, lines[line], line + 1, line + 1);
+      }
     }
     if (crossing && entries.length === 2) {
       const start = entries[0].endLine - 1;
@@ -84,7 +98,9 @@ function createFixture(t, { simultaneous = false, crossing = false } = {}) {
     SMART_ADD_DIR: "memory/smart-add",
     buildSmartAddFingerprint,
     appendSmartAdd,
-    async syncIndexIfNeeded() {
+    async syncIndexIfNeeded(_reason, { force = false } = {}) {
+      forceRequests.push(force);
+      if (rejectSync) return { synced: false, ok: false, reason: "manager_unavailable" };
       arrivals += 1;
       if (!simultaneous || arrivals === 2) {
         rebuildIndex();
@@ -102,10 +118,21 @@ function createFixture(t, { simultaneous = false, crossing = false } = {}) {
     projectCanonicalMemoryToVectorProjection: memory => ({ memory_id: memory.memory_id, embedding_input: memory.memory_id }),
     materializeCanonicalLanceRow: projection => ({ id: projection.memory_id }),
     generateEmbedding: async () => [0.4, 0.8],
-    recordMemoryEvent: event => events.push(event),
+    recordMemoryEvent(event, options) {
+      if (rejectEvent) return false;
+      if (insertMemoryEvent(engine, event, options).changes > 0) events.push(event);
+      return true;
+    },
   });
 
-  return { createExecute, file, engine, events, vectors, setRejectVector: value => { rejectVector = value; }, vectorAttempts: () => vectorAttempts };
+  return {
+    createExecute, file, engine, events, vectors, forceRequests,
+    setRejectVector: value => { rejectVector = value; },
+    setSyncFailure: value => { rejectSync = value; },
+    setEventFailure: value => { rejectEvent = value; },
+    setIndexedBodyLines: value => { indexedBodyLines = value; },
+    vectorAttempts: () => vectorAttempts,
+  };
 }
 
 test("concurrent Add binds each Core chunk to its own Smart Add entry", async t => {
@@ -140,6 +167,79 @@ test("identical concurrent Add calls share one canonical entry and vector", asyn
   assert.equal(results[1].lance_existing, 1);
   assert.equal(fixture.vectorAttempts(), 1);
   assert.equal(fixture.events.length, 1);
+});
+
+test("metadata and partial body chunks stay pending until the complete body is indexed", async t => {
+  const fixture = createFixture(t);
+  const args = { action: "add", text: "First fact\nSecond fact", category: "raw_log" };
+
+  fixture.setIndexedBodyLines(0);
+  const headerOnly = await fixture.createExecute()("header-only", args);
+  assert.equal(headerOnly.derived_state, "pending");
+  assert.equal(headerOnly.reconcile_reason, "entry_body_incomplete");
+  assert.equal(headerOnly.needs_reconcile, true);
+
+  fixture.setIndexedBodyLines(1);
+  const partialBody = await fixture.createExecute()("partial", args);
+  assert.equal(partialBody.reconcile_reason, "entry_body_incomplete");
+  assert.equal(fixture.vectorAttempts(), 0);
+  assert.equal(fixture.events.length, 0);
+
+  fixture.setIndexedBodyLines(2);
+  const complete = await fixture.createExecute()("complete", args);
+  assert.equal(complete.deduped, true);
+  assert.equal(complete.derived_state, "committed");
+  assert.equal(complete.needs_reconcile, false);
+  assert.deepEqual([...fixture.vectors.keys()].sort(), ["raw_log-body-0", "raw_log-body-1"]);
+  assert.deepEqual(fixture.forceRequests, [false, true, true]);
+});
+
+test("duplicate Add backfills the creation event after a first sync failure", async t => {
+  const fixture = createFixture(t);
+  const args = { action: "add", text: "Keep this source after a sync failure", category: "raw_log" };
+  fixture.setSyncFailure(true);
+  const first = await fixture.createExecute()("sync-failure", args);
+  assert.equal(first.reconcile_reason, "sync_failed");
+  assert.equal(fixture.events.length, 0);
+
+  fixture.setSyncFailure(false);
+  const repaired = await fixture.createExecute()("repair", args);
+  assert.equal(repaired.deduped, true);
+  assert.equal(repaired.derived_state, "committed");
+  assert.equal(repaired.lance_written, 1);
+  assert.equal(fixture.events.length, 1);
+
+  const repeated = await fixture.createExecute()("repeat", args);
+  assert.equal(repeated.lance_existing, 1);
+  assert.equal(fixture.events.length, 1);
+  assert.equal(fixture.engine.prepare("SELECT count(*) AS count FROM memory_events").get().count, 1);
+});
+
+test("failed creation event remains retryable after vector propagation", async t => {
+  const fixture = createFixture(t);
+  const args = { action: "add", text: "Keep this source after an event failure", category: "raw_log" };
+  fixture.setEventFailure(true);
+  const first = await fixture.createExecute()("event-failure", args);
+  assert.equal(first.lance_written, 1);
+  assert.equal(first.reconcile_reason, "creation_event_pending");
+  assert.equal(first.derived_state, "partial");
+  assert.equal(first.needs_reconcile, true);
+
+  fixture.setEventFailure(false);
+  const repaired = await fixture.createExecute()("event-repair", args);
+  assert.equal(repaired.lance_existing, 1);
+  assert.equal(repaired.derived_state, "committed");
+  assert.equal(fixture.events.length, 1);
+});
+
+test("creation event replay recognizes a legacy Core ID after stable ID adoption", t => {
+  const fixture = createFixture(t);
+  const event = { event_type: "memory_created", memory_id: "legacy-core" };
+  assert.equal(insertMemoryEvent(fixture.engine, event).changes, 1);
+  assert.equal(insertMemoryEvent(fixture.engine, { ...event, memory_id: "stable" }, {
+    legacyMemoryId: "legacy-core",
+  }).changes, 0);
+  assert.equal(fixture.engine.prepare("SELECT count(*) AS count FROM memory_events").get().count, 1);
 });
 
 test("duplicate Add repairs a failed vector write without appending or creating a second event", async t => {
