@@ -51,6 +51,7 @@ test("archiveLowConfidence owns the archive mutation and supports dry-run", () =
       threshold: 0.15,
       dryRun: true,
       shouldArchive: row => row.confidence < 0.15,
+      onArchived: () => assert.fail("dry-run must not emit an archive event"),
     });
     assert.equal(dry.archived, 1);
     assert.equal(db.prepare("SELECT is_archived FROM memory_confidence WHERE chunk_id = 'low'").get().is_archived, 0);

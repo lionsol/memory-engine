@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
+import Database from "better-sqlite3";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { insertMemoryEvent } from "../lib/db/events.js";
+import { ensureMemoryEngineTables } from "../lib/db/schema.js";
 
 import { createMemoryEngineExecute } from "../lib/tools/memory-engine-actions.js";
 
@@ -35,6 +40,53 @@ function createBaseRuntime(overrides = {}) {
     ...overrides,
   };
 }
+
+test("memory_engine.archive commits exactly one event with a separate telemetry connection available", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "memory-engine-archive-"));
+  const dbPath = path.join(root, "engine.sqlite");
+  const engine = new Database(dbPath, { timeout: 10 });
+  const telemetry = new Database(dbPath, { timeout: 10 });
+  try {
+    ensureMemoryEngineTables(engine);
+    engine.prepare(`
+      INSERT INTO memory_confidence (chunk_id, confidence, last_confidence_update, category)
+      VALUES ('ordinary', 0, 1, 'raw_log')
+    `).run();
+    const telemetryFailures = [];
+    const execute = createMemoryEngineExecute(createBaseRuntime({
+      withEngineDb: fn => fn(engine),
+      calcTau: () => 7,
+      recordMemoryEvent(event) {
+        try {
+          insertMemoryEvent(telemetry, event);
+        } catch (error) {
+          telemetryFailures.push(error.code);
+        }
+      },
+    }));
+    const archive = () => execute("archive", { action: "archive" });
+    assert.deepEqual((await archive()).ids, ["ordinary"]);
+    assert.deepEqual(telemetryFailures, []);
+    assert.deepEqual((await archive()).ids, []);
+    assert.deepEqual(engine.prepare("SELECT memory_id, event_type FROM memory_events").all(), [
+      { memory_id: "ordinary", event_type: "memory_archived" },
+    ]);
+
+    engine.prepare("UPDATE memory_confidence SET is_archived = 0").run();
+    engine.exec(`
+      CREATE TRIGGER reject_archive_event BEFORE INSERT ON memory_events
+      BEGIN SELECT RAISE(ABORT, 'archive event rejected'); END;
+    `);
+    const result = await archive();
+    assert.match(result.error, /archive event rejected/);
+    assert.equal(engine.prepare("SELECT is_archived FROM memory_confidence").get().is_archived, 0);
+    assert.equal(engine.prepare("SELECT COUNT(*) AS count FROM memory_events").get().count, 1);
+  } finally {
+    telemetry.close();
+    engine.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("memory_engine.add reports failed when source persistence throws", async () => {
   let engineCalls = 0;
