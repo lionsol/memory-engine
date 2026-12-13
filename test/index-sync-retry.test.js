@@ -26,7 +26,9 @@ test("failed sync after an earlier success retries the same file generation", as
     files: () => [{ relPath: "a.md", mtimeMs }],
     manager: {
       async sync() {
-        if (++calls === 2) throw new Error("temporary sync failure");
+        if (++calls === 2) {
+          throw Object.assign(new Error("temporary sync failure"), { code: "SQLITE_BUSY" });
+        }
       },
     },
   });
@@ -36,6 +38,7 @@ test("failed sync after an earlier success retries the same file generation", as
   assert.equal(failure.synced, false);
   assert.equal((await runtime()).synced, true);
   assert.equal(failure.failure_stage, "manager_sync");
+  assert.equal(failure.failure_code, "SQLITE_BUSY");
   assert.equal(failure.retry_pending, true);
   assert.equal((await runtime()).reason, "fresh");
   assert.equal(calls, 3);
@@ -114,6 +117,29 @@ test("concurrent sync callers share a generation and retry a newer generation", 
   assert.equal((await newer).synced, true);
   assert.equal((await runtime()).reason, "fresh");
   assert.equal(calls, 2);
+});
+
+test("confidence backfill scans changed paths in capped batches and skips an idle request", async () => {
+  let change = 1;
+  const scopes = [];
+  const runtime = createRuntime({
+    files: () => [
+      { relPath: "memory/smart-add/a.md", mtimeMs: change },
+      { relPath: "memory/smart-add/b.md", mtimeMs: 1 },
+    ],
+    manager: { async sync() {} },
+    backfill(_now, { paths }) {
+      scopes.push(paths);
+      return { scanned: scopes.length === 2 ? 500 : 1, inserted: 1 };
+    },
+  });
+  await runtime();
+  await runtime();
+  change += 1;
+  await runtime();
+  await runtime();
+  await runtime();
+  assert.deepEqual(scopes, [null, ["memory/smart-add/a.md"], ["memory/smart-add/a.md"]]);
 });
 
 test("backfill failure is distinct and retries without redoing the successful index sync", async () => {

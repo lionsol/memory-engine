@@ -538,6 +538,40 @@ test("same Core and Engine paths are rejected before backfill", () => {
   }
 });
 
+test("scoped backfill reads only missing text for the selected paths", () => {
+  const path = "memory/smart-add/new.md";
+  const fixture = createDbFixture({
+    coreRows: [
+      { id: "existing", path, text: "existing text", updated_at: 3 },
+      { id: "outside", path: "memory/smart-add/other.md", text: "outside scope", updated_at: 2 },
+      { id: "missing", path, text: "missing text", updated_at: 1 },
+    ],
+    confidenceRows: [{ chunk_id: "existing" }],
+  });
+  const textReads = [];
+  const backfill = createBackfill(fixture, {
+    withCoreDb: run => fixture.withCoreDb(db => run({
+      prepare(sql) {
+        const statement = db.prepare(sql);
+        if (!sql.includes("c.text")) return statement;
+        return { all(...ids) { textReads.push(...ids); return statement.all(...ids); } };
+      },
+    })),
+  });
+  try {
+    assert.equal(backfill(123, { paths: [path] }).inserted, 1);
+    assert.equal(backfill(124, { paths: [path] }).inserted, 0);
+    assert.deepEqual(textReads, ["missing"]);
+    fixture.withEngineDb(db => {
+      assert.deepEqual(db.prepare("SELECT chunk_id FROM memory_confidence ORDER BY chunk_id").all(), [
+        { chunk_id: "existing" }, { chunk_id: "missing" },
+      ]);
+    });
+  } finally {
+    closeFixture(fixture);
+  }
+});
+
 test("backfill is idempotent after the first insert", () => {
   const fixture = createDbFixture({
     coreRows: [{ id: "chunk-1", path: "memory/smart-add/a.md", text: "known", updated_at: 1 }],
@@ -590,7 +624,10 @@ test("Core is closed before the writable Engine phase", () => {
       }),
     });
     backfill(123);
-    assert.deepEqual(events, ["core-open", "core-closed", "engine-open", "engine-closed"]);
+    assert.deepEqual(events, [
+      "core-open", "core-closed", "engine-open", "engine-closed",
+      "core-open", "core-closed", "engine-open", "engine-closed",
+    ]);
   } finally {
     closeFixture(fixture);
   }
