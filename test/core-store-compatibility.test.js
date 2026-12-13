@@ -36,19 +36,19 @@ function createCurrentCoreDb(path) {
     );
   `);
   const rows = [
-    ["current-1", "memory/smart-add/a.md", "alpha current memory", 100],
+    ["current-1", "memory/smart-add/a.md", "## current-1\n\nCategory: raw_log\n\nalpha current memory", 100],
     ["current-2", "memory/episodes/b.md", "beta episode", 200],
   ];
   const insertChunk = db.prepare(`
     INSERT INTO memory_index_chunks
       (id, path, source, start_line, end_line, hash, model, text, embedding, updated_at)
-    VALUES (?, ?, 'memory', 1, 1, 'hash', 'model', ?, '[]', ?)
+    VALUES (?, ?, 'memory', 1, ?, 'hash', 'model', ?, '[]', ?)
   `);
   const insertFts = db.prepare(
     "INSERT INTO memory_index_chunks_fts (id, text, path) VALUES (?, ?, ?)",
   );
   for (const [id, pathValue, text, updatedAt] of rows) {
-    insertChunk.run(id, pathValue, text, updatedAt);
+    insertChunk.run(id, pathValue, text.split("\n").length, text, updatedAt);
     insertFts.run(id, text, pathValue);
   }
   db.close();
@@ -129,7 +129,9 @@ test("current OpenClaw Core chunks backfill into an empty Engine through canonic
       }),
     });
     const result = backfill(1234);
-    assert.deepEqual(result, { scanned: 2, inserted: 2 });
+    assert.deepEqual(result, {
+      scanned: 2, inserted: 2, stable_identity_state: "unmigrated", unknown_reindexed: 0,
+    });
     withEngineDbIsolated((db) => {
       assert.deepEqual(
         db.prepare("SELECT chunk_id, category FROM memory_confidence ORDER BY chunk_id").all(),

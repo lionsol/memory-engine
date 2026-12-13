@@ -176,7 +176,13 @@ function collectWriteTriggers(dateStr, runtime) {
       WHERE source = 'memory' AND updated_at >= ? AND updated_at < ?
     `).get(startMs, endMs);
 
-    return { byTrigger, total: rows.length, yesterdayUpdated: yesterdayUpdated["COUNT(*)"] };
+    const updatedCount = yesterdayUpdated["COUNT(*)"];
+    return {
+      byTrigger,
+      total: rows.length,
+      yesterdayUpdated: updatedCount,
+      yesterdayNew: updatedCount, // Compatibility for callers of collectWriteTriggers().
+    };
   });
 
   withEngineDb(runtime, db => {

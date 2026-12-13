@@ -74,20 +74,23 @@ export default definePluginEntry({
     } = lancedb;
 
     let memoryStorageReady = false;
-    const recordMemoryEvent = event => {
-      if (!memoryStorageReady) return;
+    const recordMemoryEvent = (event, { legacyMemoryId } = {}) => {
+      if (!memoryStorageReady) return false;
       try {
         withEngineDbWritable(db => {
-          insertMemoryEvent(db, event, { defaultSource: null });
+          insertMemoryEvent(db, event, { defaultSource: null, legacyMemoryId });
         });
+        return true;
       } catch (error) {
         console.warn("[memory-engine] memory event write failed:", error.message);
+        return false;
       }
     };
 
     const backfillConfidenceForIndexedChunks = createBackfillConfidenceForIndexedChunks({
       catParams,
       inferCategoryFromChunk,
+      memoryRoot: paths.workspaceDir,
       withCoreDb,
       withEngineDb: withEngineDbWritable,
     });
@@ -120,9 +123,10 @@ export default definePluginEntry({
 
     const effectiveRuntimeConfig = config.effectiveRuntimeConfig;
     const smartAddTimeZone = config.smartAddTimeZone;
-    const generateEmbeddingRuntime = text => generateEmbedding(text, {
+    const generateEmbeddingRuntime = (text, options = {}) => generateEmbedding(text, {
       cfg: config.embeddingRuntimeConfig,
       apiConfig: consumerRuntimeConfig,
+      ...options,
     });
     const autoRecallConfig = effectiveRuntimeConfig.autoRecall;
     const kgFailClosedMode = effectiveRuntimeConfig.kgFailClosedMode;

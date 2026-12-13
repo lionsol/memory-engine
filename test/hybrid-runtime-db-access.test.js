@@ -12,6 +12,7 @@ import {
   createIndexSyncRuntime,
 } from "../lib/index-sync-runtime.js";
 import { withCoreDbReadonly, withEngineDbIsolated } from "../lib/db/isolated-dbs.js";
+import { renderSmartAddEntry } from "../lib/smart-add-entry-contract.cjs";
 
 function createFixture({ withConfidenceTable = true, withMissingBackfillChunk = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "memory-engine-hybrid-runtime-"));
@@ -32,10 +33,15 @@ function createFixture({ withConfidenceTable = true, withMissingBackfillChunk = 
     VALUES ('chunk-1', 'alpha runtime memory');
   `);
   if (withMissingBackfillChunk) {
+    const text = renderSmartAddEntry({
+      entryId: "fixture-chunk-2",
+      category: "raw_log",
+      text: "alpha backfill memory",
+    });
     core.prepare(
       "INSERT INTO chunks (id, text, path, updated_at) VALUES (?, ?, ?, ?)",
-    ).run("chunk-2", "alpha backfill memory", "memory/smart-add/runtime.md", 9);
-    core.prepare("INSERT INTO chunks_fts (id, text) VALUES (?, ?)").run("chunk-2", "alpha backfill memory");
+    ).run("chunk-2", text, "memory/smart-add/runtime.md", 9);
+    core.prepare("INSERT INTO chunks_fts (id, text) VALUES (?, ?)").run("chunk-2", text);
   }
   core.close();
 
@@ -377,7 +383,7 @@ test("production wiring supplies the scope to AutoRecall and both search surface
 test("AutoRecall persistence is explicitly gated on an executed Hybrid result", () => {
   const lifecycleSource = readFileSync(new URL("../lib/recall/auto-recall-hook-lifecycle.js", import.meta.url), "utf8");
   const debugSource = readFileSync(new URL("../lib/recall/auto-recall-debug-metadata.js", import.meta.url), "utf8");
-  assert.match(lifecycleSource, /buildAutoRecallDebugMetadata\(prompt, result, null, \{ searchExecuted: true \}\)/);
+  assert.match(lifecycleSource, /buildAutoRecallDebugMetadata\(prompt, debugResult, null, \{ searchExecuted: true \}\)/);
   assert.match(debugSource, /function summarizeLegacyDbFallback\(debugInfo = \{\}\)/);
   assert.match(debugSource, /legacy_db_fallback_channels/);
   assert.match(debugSource, /legacy_db_fallback_used/);

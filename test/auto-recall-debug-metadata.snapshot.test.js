@@ -127,6 +127,126 @@ test("autoRecall debug metadata includes vector_init_error only when present", (
   assert.equal(Object.prototype.hasOwnProperty.call(readyResult, "vector_init_error"), false);
 });
 
+test("autoRecall debug metadata projects bounded hybrid stage timings", () => {
+  const metadata = buildAutoRecallDebugMetadata("query", {
+    results: [],
+    debug: {
+      hybrid_stage_timings: {
+        setup_ms: 1.25,
+        kg_ms: 2,
+        fts_ms: 3,
+        vector_ms: 4,
+        recent_ms: 5,
+        finalize_ms: 6,
+        total_ms: 7,
+        ignored_ms: 999,
+      },
+      hybrid_setup_timings: {
+        bootstrap_ms: 2,
+        confidence_snapshot_ms: 3,
+        chunk_snapshot_ms: 4,
+        invariant_ms: 5,
+        topology_ms: 6,
+        runtime_build_ms: 7,
+        chunk_db_wait_ms: 8,
+        chunk_query_ms: 9,
+        chunk_map_build_ms: 10,
+        ignored_ms: 999,
+      },
+      recent_io_timings: {
+        archive_load_ms: 11,
+        core_access_ms: 12,
+        core_query_ms: 13,
+        engine_metadata_ms: 14,
+        postprocess_ms: 15,
+        ignored_ms: 999,
+      },
+    },
+  });
+
+  assert.deepEqual(metadata.hybrid_stage_timings, {
+    setup_ms: 1.25,
+    kg_ms: 2,
+    fts_ms: 3,
+    vector_ms: 4,
+    recent_ms: 5,
+    finalize_ms: 6,
+    total_ms: 7,
+  });
+  assert.deepEqual(metadata.hybrid_setup_timings, {
+    bootstrap_ms: 2,
+    confidence_snapshot_ms: 3,
+    chunk_snapshot_ms: 4,
+    invariant_ms: 5,
+    topology_ms: 6,
+    runtime_build_ms: 7,
+    chunk_db_wait_ms: 8,
+    chunk_query_ms: 9,
+    chunk_map_build_ms: 10,
+  });
+  assert.deepEqual(metadata.recent_io_timings, {
+    archive_load_ms: 11,
+    core_access_ms: 12,
+    core_query_ms: 13,
+    engine_metadata_ms: 14,
+    postprocess_ms: 15,
+  });
+});
+
+test("autoRecall debug metadata bounds malformed hybrid setup timings", () => {
+  const metadata = buildAutoRecallDebugMetadata("query", {
+    results: [],
+    debug: {
+      hybrid_setup_timings: {
+        bootstrap_ms: -1,
+        confidence_snapshot_ms: Infinity,
+        chunk_snapshot_ms: NaN,
+        invariant_ms: "not-a-number",
+        topology_ms: 4,
+        runtime_build_ms: 3_600_001,
+        chunk_db_wait_ms: -2,
+        chunk_query_ms: Infinity,
+        chunk_map_build_ms: NaN,
+      },
+    },
+  });
+
+  assert.deepEqual(metadata.hybrid_setup_timings, {
+    bootstrap_ms: 0,
+    confidence_snapshot_ms: 0,
+    chunk_snapshot_ms: 0,
+    invariant_ms: 0,
+    topology_ms: 4,
+    runtime_build_ms: 3_600_000,
+    chunk_db_wait_ms: 0,
+    chunk_query_ms: 0,
+    chunk_map_build_ms: 0,
+  });
+});
+
+test("autoRecall debug metadata bounds malformed Recent I/O timings", () => {
+  const metadata = buildAutoRecallDebugMetadata("query", {
+    results: [],
+    debug: {
+      recent_io_timings: {
+        archive_load_ms: -1,
+        core_access_ms: Infinity,
+        core_query_ms: NaN,
+        engine_metadata_ms: "not-a-number",
+        postprocess_ms: 3_600_001,
+      },
+    },
+  });
+
+  assert.deepEqual(metadata.recent_io_timings, {
+    archive_load_ms: 0,
+    core_access_ms: 0,
+    core_query_ms: 0,
+    engine_metadata_ms: 0,
+    postprocess_ms: 3_600_000,
+  });
+});
+
 test("autoRecall debug metadata preserves bounded fallback rerank source and count", () => {
   const metadata = buildAutoRecallDebugMetadata("query", {
     results: [],

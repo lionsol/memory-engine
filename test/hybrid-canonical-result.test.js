@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import { projectHybridResultFromCanonical } from "../lib/recall/hybrid/canonical-result.js";
 import { hybridSearch } from "../lib/recall/hybrid-search.js";
+import { createAutoRecallRequestBudget } from "../lib/recall/request-budget.js";
 
 const TOP_ID = "exact-top-memory-id-01234567890123456789";
 const LOWER_ID = "exact-lower-memory-id-01234567890123456789";
@@ -140,14 +141,16 @@ function createIsolatedHybridFixture({ dropCanonicalCore = false, external = fal
       return {
         all(...params) {
           if (query === "PRAGMA database_list") return [{ name: "main" }];
-          if (query.includes("SELECT id, path, updated_at FROM chunks")) {
+          if (query.includes("SELECT id FROM chunks")) {
+            return [{ id: TOP_ID }, { id: LOWER_ID }];
+          }
+          if (query.includes("WITH selected AS") && query.includes("FROM chunks c")) {
             return [
               { id: TOP_ID, path: "memory/smart-add/runtime.md", updated_at: 1710000000 },
               { id: LOWER_ID, path: "memory/smart-add/lower.md", updated_at: 1700000000 },
             ];
           }
           if (query.includes("FROM chunks WHERE id IN")) {
-            if (dropCanonicalCore) return [];
             return [{
               id: params[0],
               path: "memory/projects/canonical.md",
@@ -157,7 +160,7 @@ function createIsolatedHybridFixture({ dropCanonicalCore = false, external = fal
               hash: "core-index-hash",
               text: "FULL CORE TEXT MUST NOT BE RETURNED BY HYBRID SEARCH",
               updated_at: 1780000000123,
-            }].filter(row => row.id === TOP_ID);
+            }].filter(row => row.id === (dropCanonicalCore ? LOWER_ID : TOP_ID));
           }
           return [];
         },
@@ -293,17 +296,38 @@ test("isolated Hybrid canonicalizes only served top-K with one Core and one Engi
   assert.equal((canonicalCoreQuery.match(/\?/g) || []).length, 1);
 });
 
-test("isolated Hybrid drops a failed served canonical result without lower-ranked backfill", async () => {
+test("isolated Hybrid fills a dropped canonical candidate from the bounded reserve", async () => {
   const fixture = createIsolatedHybridFixture({ dropCanonicalCore: true });
   const result = await hybridSearch("x", { topK: 1 }, fixture.runtime);
 
   assert.equal(result.pool, 2);
-  assert.deepEqual(result.results, []);
-  assert.equal(result.debug.canonical_result_projection.resolved_count, 0);
+  assert.deepEqual(result.results.map(row => row.memory_id), [LOWER_ID]);
+  assert.equal(result.debug.canonical_result_projection.resolved_count, 1);
   assert.equal(result.debug.canonical_result_projection.dropped_count, 1);
   assert.equal(result.debug.canonical_result_projection.dropped_reasons.core_not_found, 1);
-  assert.equal(fixture.coreQueries.filter(sql => sql.includes("FROM chunks WHERE id IN")).length, 1);
-  assert.equal(fixture.coreQueries.find(sql => sql.includes("FROM chunks WHERE id IN")).includes("lower"), false);
+  assert.equal(result.debug.canonical_result_projection.backfill_served_count, 1);
+  assert.equal(fixture.coreQueries.filter(sql => sql.includes("FROM chunks WHERE id IN")).length, 2);
+});
+
+test("an expired search budget prevents the extra Canonical projection batch", async () => {
+  const fixture = createIsolatedHybridFixture({ dropCanonicalCore: true });
+  const budget = createAutoRecallRequestBudget(10_000);
+  const requestBudget = Object.create(budget, {
+    throwIfCancelled: {
+      value(stage) {
+        if (stage === "before_canonical_backfill") budget.cancel("deadline");
+        budget.throwIfCancelled(stage);
+      },
+    },
+  });
+  try {
+    const result = await hybridSearch("x", { topK: 1 }, { ...fixture.runtime, requestBudget });
+    assert.equal(budget.isCancelled(), true);
+    assert.deepEqual(result.results, []);
+    assert.equal(fixture.coreQueries.filter(sql => sql.includes("FROM chunks WHERE id IN")).length, 1);
+  } finally {
+    budget.dispose?.();
+  }
 });
 
 test("isolated Hybrid accepts a valid external canonical result", async () => {

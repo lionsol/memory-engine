@@ -118,7 +118,33 @@ function profile(adapter, overrides = {}) {
   };
 }
 
-test("without the internal profile, Hybrid keeps the existing result and debug shape", async () => {
+function assertHybridStageTimings(timings) {
+  for (const key of ["setup_ms", "kg_ms", "fts_ms", "vector_ms", "recent_ms", "finalize_ms", "total_ms"]) {
+    assert.equal(Number.isFinite(timings?.[key]), true, key);
+    assert.equal(timings[key] >= 0, true, key);
+  }
+}
+
+function assertHybridSetupTimings(timings) {
+  assert.deepEqual(Object.keys(timings || {}), [
+    "bootstrap_ms",
+    "confidence_snapshot_ms",
+    "chunk_snapshot_ms",
+    "invariant_ms",
+    "topology_ms",
+    "runtime_build_ms",
+    "chunk_db_wait_ms",
+    "chunk_query_ms",
+    "chunk_map_build_ms",
+  ]);
+  for (const key of Object.keys(timings)) {
+    assert.equal(Number.isFinite(timings[key]), true, key);
+    assert.equal(timings[key] >= 0, true, key);
+    assert.equal(timings[key] <= 3_600_000, true, key);
+  }
+}
+
+test("without the internal profile, Hybrid fills canonical failures without activating rerank", async () => {
   const fixture = createFixture();
   try {
     const runtime = createRuntime(fixture, vectorEntries());
@@ -126,8 +152,13 @@ test("without the internal profile, Hybrid keeps the existing result and debug s
     const second = await hybridSearch("offline-profile-query", { topK: 3 }, runtime);
 
     assert.deepEqual(first.results, second.results);
+    assertHybridStageTimings(first.debug.hybrid_stage_timings);
+    assertHybridStageTimings(second.debug.hybrid_stage_timings);
+    assertHybridSetupTimings(first.debug.hybrid_setup_timings);
+    assertHybridSetupTimings(second.debug.hybrid_setup_timings);
     assert.equal(first.debug.offline_rerank, undefined);
-    assert.deepEqual(first.results.map(result => result.memory_id), [IDS.a, IDS.b]);
+    assert.deepEqual(first.results.map(result => result.memory_id), [IDS.a, IDS.b, IDS.c]);
+    assert.equal(first.debug.canonical_result_projection.backfill_served_count, 1);
   } finally {
     rmSync(fixture.root, { recursive: true, force: true });
   }
@@ -152,6 +183,8 @@ test("offline profile uses candidateDepth, excludes archived/missing candidates,
     });
     const result = await hybridSearch("offline-profile-query", { topK: 3 }, runtime);
 
+    assertHybridStageTimings(result.debug.hybrid_stage_timings);
+    assertHybridSetupTimings(result.debug.hybrid_setup_timings);
     assert.deepEqual(adapterTexts, [
       "CANONICAL FULL TEXT A - must stay internal",
       "CANONICAL FULL TEXT B - must stay internal",

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import Database from "better-sqlite3";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
@@ -106,6 +106,12 @@ test("candidate metadata helper has no unbounded Core query for an empty candida
   });
   assert.deepEqual([...metadata], []);
   assert.equal(calls, 0);
+});
+
+test("hybrid setup no longer contains the full Core metadata snapshot query", () => {
+  const source = readFileSync(new URL("../lib/recall/hybrid-search.js", import.meta.url), "utf8");
+  assert.match(source, /SELECT id FROM chunks/);
+  assert.doesNotMatch(source, /SELECT id, path, updated_at FROM chunks/);
 });
 
 test("stable Lance IDs normalize through the current Core snapshot and Engine confidence metadata", () => {

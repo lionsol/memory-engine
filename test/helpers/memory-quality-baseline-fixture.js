@@ -25,6 +25,7 @@ export function createMemoryQualityBaselineFixture({ dreamingMtimeMs = null } = 
         end_line INTEGER,
         hash TEXT
       );
+      CREATE VIRTUAL TABLE chunks_fts USING fts5(id UNINDEXED, text, path UNINDEXED);
       CREATE TABLE files (
         path TEXT PRIMARY KEY,
         source TEXT,
@@ -141,6 +142,7 @@ export function createMemoryQualityBaselineFixture({ dreamingMtimeMs = null } = 
       }),
       "2026-06-29 02:40:00",
     );
+    coreDb.exec("INSERT INTO chunks_fts (id, text, path) SELECT id, text, path FROM chunks");
   } finally {
     coreDb.close();
     engineDb.close();
