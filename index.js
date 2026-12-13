@@ -88,6 +88,7 @@ export default definePluginEntry({
     const backfillConfidenceForIndexedChunks = createBackfillConfidenceForIndexedChunks({
       catParams,
       inferCategoryFromChunk,
+      memoryRoot: paths.workspaceDir,
       withCoreDb,
       withEngineDb: withEngineDbWritable,
     });

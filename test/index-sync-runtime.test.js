@@ -1,10 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import Database from "better-sqlite3";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
+import { buildSmartAddFingerprint, renderSmartAddEntry } from "../lib/smart-add-entry-contract.cjs";
+import { appendSmartAdd } from "../smart-add.js";
+import { createMemoryEngineExecute } from "../lib/tools/memory-engine-actions.js";
+import { calcRealtimeConf, catParams, inferCategoryFromChunk } from "../lib/memory-confidence.js";
+import { archiveLowConfidence } from "../lib/lifecycle/operations.js";
 import {
   withCoreDbReadonly,
   withEngineDbIsolated,
@@ -155,6 +160,161 @@ test("backfill inserts one missing managed chunk with the legacy field contract"
       });
     });
   } finally {
+    closeFixture(fixture);
+  }
+});
+
+test("backfill excludes protected Smart Add chunks from decay and archive", () => {
+  const path = "memory/smart-add/2026-06-08.md";
+  const makeText = (id, isProtected, text) => renderSmartAddEntry({
+    entryId: id,
+    category: "raw_log",
+    isProtected,
+    text,
+  });
+  const fixture = createDbFixture({
+    coreRows: [
+      { id: "protected", path, text: makeText("p", true, "Keep this"), updated_at: 10 },
+      { id: "ordinary", path, text: makeText("o", false, "Quoted text:\nCategory: raw_log | Protected"), updated_at: 11 },
+    ],
+  });
+  try {
+    const backfill = createBackfill(fixture, {
+      inferCategoryFromChunk,
+      catParams,
+    });
+    assert.equal(backfill(123).inserted, 2);
+    assert.equal(backfill(124).inserted, 0);
+    fixture.withEngineDb(db => {
+      const rows = db.prepare("SELECT * FROM memory_confidence ORDER BY chunk_id").all();
+      const [ordinary, protectedRow] = rows;
+      const initial = catParams("raw_log", true);
+      assert.equal(ordinary.is_protected, 0);
+      assert.equal(protectedRow.is_protected, 1);
+      assert.equal(protectedRow.initial_confidence, initial.conf);
+      assert.equal(protectedRow.base_tau, initial.tau);
+      const farFuture = 123 + 86400 * 365;
+      assert.equal(calcRealtimeConf(protectedRow, farFuture), protectedRow.confidence);
+      const result = archiveLowConfidence(db, {
+        threshold: 0.15,
+        shouldArchive: row => calcRealtimeConf(row, farFuture) < 0.15,
+      });
+      assert.deepEqual(result.ids, ["ordinary"]);
+    });
+  } finally {
+    closeFixture(fixture);
+  }
+});
+
+test("migrated backfill binds headerless and overlapping chunks to protected source lines", () => {
+  const path = "memory/smart-add/2026-06-08.md";
+  const source = [
+    renderSmartAddEntry({ entryId: "p", category: "raw_log", isProtected: true, text: "Protected body" }),
+    renderSmartAddEntry({ entryId: "o", category: "preference", text: "Ordinary body" }),
+  ].join("\n");
+  const lines = source.split("\n");
+  const protectedLine = lines.indexOf("Protected body") + 1;
+  const ordinaryLine = lines.indexOf("Ordinary body") + 1;
+  const crossingEnd = lines.indexOf("## o") + 1;
+  const fixture = createDbFixture({
+    coreRows: [
+      { id: "protected-body", path, text: "Protected body", updated_at: 1 },
+      { id: "ordinary-body", path, text: "Ordinary body", updated_at: 2 },
+      { id: "crossing", path, text: lines.slice(protectedLine - 1, crossingEnd).join("\n"), updated_at: 3 },
+    ],
+  });
+
+  try {
+    const sourceFile = join(fixture.root, path);
+    mkdirSync(join(fixture.root, "memory", "smart-add"), { recursive: true });
+    writeFileSync(sourceFile, source);
+    const core = new Database(fixture.coreDbPath);
+    try {
+      core.exec("ALTER TABLE chunks ADD COLUMN start_line INTEGER; ALTER TABLE chunks ADD COLUMN end_line INTEGER");
+      const update = core.prepare("UPDATE chunks SET start_line = ?, end_line = ? WHERE id = ?");
+      update.run(protectedLine, protectedLine, "protected-body");
+      update.run(ordinaryLine, ordinaryLine, "ordinary-body");
+      update.run(protectedLine, crossingEnd, "crossing");
+    } finally {
+      core.close();
+    }
+    fixture.withEngineDb(db => stableIdentity.ensureStableMemoryIdentityTables(db));
+    const backfill = createBackfill(fixture, { memoryRoot: fixture.root, inferCategoryFromChunk, catParams });
+    assert.equal(backfill(123).inserted, 3);
+    fixture.withEngineDb(db => {
+      assert.deepEqual(db.prepare(
+        "SELECT chunk_id, category, is_protected FROM memory_confidence ORDER BY chunk_id",
+      ).all(), [
+        { chunk_id: "crossing", category: "raw_log", is_protected: 1 },
+        { chunk_id: "ordinary-body", category: "preference", is_protected: 0 },
+        { chunk_id: "protected-body", category: "raw_log", is_protected: 1 },
+      ]);
+      db.prepare("UPDATE memory_confidence SET is_protected = 0 WHERE chunk_id = 'protected-body'").run();
+    });
+    assert.equal(backfill(124).inserted, 0);
+    fixture.withEngineDb(db => {
+      assert.equal(db.prepare("SELECT is_protected FROM memory_confidence WHERE chunk_id = 'protected-body'").get().is_protected, 0);
+    });
+  } finally {
+    closeFixture(fixture);
+  }
+});
+
+test("normal Add keeps a protected entry when index backfill runs first", async () => {
+  const fixture = createDbFixture();
+  const relPath = "memory/smart-add/2026-06-08.md";
+  const sourceFile = join(fixture.root, relPath);
+  const core = new Database(fixture.coreDbPath);
+  try {
+    core.exec("ALTER TABLE chunks ADD COLUMN embedding TEXT");
+    fixture.withEngineDb(db => stableIdentity.ensureStableMemoryIdentityTables(db));
+    const backfill = createBackfill(fixture, { memoryRoot: fixture.root, inferCategoryFromChunk, catParams });
+    const sync = createRuntime({
+      fixture,
+      manager: {
+        async sync() {
+          core.prepare("INSERT INTO chunks (id, path, text, updated_at) VALUES (?, ?, ?, ?)").run(
+            "protected-add", relPath, readFileSync(sourceFile, "utf8"), 123,
+          );
+        },
+      },
+      collectIndexedFiles: () => [{ relPath, mtimeMs: 123 }],
+      readIndexedPathState: (_db, paths) => ({ paths, updatedAt: {} }),
+      backfill,
+    });
+    const execute = createMemoryEngineExecute({
+      api: { config: {} },
+      autoRouteCategory: () => "raw_log",
+      dateStrInTimeZone: () => "2026-06-08",
+      SMART_ADD_TIME_ZONE: "Asia/Shanghai",
+      resolve,
+      WORKSPACE: fixture.root,
+      SMART_ADD_DIR: "memory/smart-add",
+      buildSmartAddFingerprint,
+      appendSmartAdd: async options => {
+        const result = await appendSmartAdd({ ...options, syncCli: false });
+        return { ...result, sync: await options.syncRunner() };
+      },
+      syncIndexIfNeeded: sync,
+      catParams,
+      withCoreDb: fixture.withCoreDb,
+      withEngineDb: fixture.withEngineDb,
+      getLancedbTable: () => null,
+      recordMemoryEvent: () => {},
+    });
+    const result = await execute("protected-add", { action: "add", text: "Keep this", protected: true });
+    assert.equal(result.success, true);
+    assert.equal(result.engine_existing, 1);
+    assert.match(readFileSync(sourceFile, "utf8"), /Category: raw_log \| Protected/);
+    fixture.withEngineDb(db => {
+      assert.deepEqual(db.prepare("SELECT is_protected, category FROM memory_confidence").get(), {
+        is_protected: 1,
+        category: "raw_log",
+      });
+      assert.deepEqual(archiveLowConfidence(db, { threshold: 1, shouldArchive: () => true }).ids, []);
+    });
+  } finally {
+    core.close();
     closeFixture(fixture);
   }
 });
