@@ -321,6 +321,69 @@ test("targetless forced reindex retries a deferred protected path without rescan
   }
 });
 
+test("consecutive forced repairs of the same path reach the next backfill page", async () => {
+  const path = "memory/smart-add/repair-many.md";
+  const targetId = `fragment-${BATCH_SIZE}`;
+  const fixture = createDbFixture({
+    coreRows: Array.from({ length: BATCH_SIZE + 1 }, (_, index) => ({
+      id: `fragment-${index}`,
+      path,
+      text: "Body fragment without metadata",
+      verbatim: true,
+      updated_at: BATCH_SIZE + 1 - index,
+    })),
+  });
+  try {
+    let managerCalls = 0;
+    const sync = createRuntime({
+      fixture,
+      collectIndexedFiles: () => [{ relPath: path, mtimeMs: 1 }],
+      readIndexedPathState: (_db, paths) => ({ paths, updatedAt: {} }),
+      backfill: createBackfill(fixture, { inferCategoryFromChunk, catParams }),
+      manager: {
+        async sync() {
+          if (++managerCalls !== 2) return;
+          const core = new Database(fixture.coreDbPath);
+          try {
+            core.prepare("UPDATE chunks SET text = ? WHERE id = ?").run(
+              renderSmartAddEntry({
+                entryId: targetId, category: "raw_log", isProtected: true, text: "Recovered protected note",
+              }),
+              targetId,
+            );
+          } finally {
+            core.close();
+          }
+        },
+      },
+    });
+
+    assert.equal((await sync("initial")).backfill.protection_pending, BATCH_SIZE);
+    assert.equal((await sync("initial next page")).backfill.protection_pending, BATCH_SIZE + 1);
+
+    const options = { force: true, backfillPaths: [path] };
+    const first = await sync("first repair", options);
+    assert.deepEqual(first.changed_paths, []);
+    assert.equal(first.backfill.scanned, BATCH_SIZE);
+    assert.equal(first.backfill.inserted, 0);
+    assert.equal(first.backfill.protection_pending, BATCH_SIZE + 1);
+
+    const second = await sync("second repair", options);
+    assert.deepEqual(second.changed_paths, []);
+    assert.equal(second.backfill.scanned, 1);
+    assert.equal(second.backfill.inserted, 1);
+    assert.equal(second.backfill.protection_pending, BATCH_SIZE);
+    assert.equal(managerCalls, 3);
+    fixture.withEngineDb(db => {
+      assert.deepEqual(db.prepare("SELECT chunk_id, is_protected FROM memory_confidence").all(), [
+        { chunk_id: targetId, is_protected: 1 },
+      ]);
+    });
+  } finally {
+    closeFixture(fixture);
+  }
+});
+
 test("one page of unverified protection does not starve later backfill candidates", () => {
   const path = "memory/smart-add/mixed.md";
   const coreRows = Array.from({ length: BATCH_SIZE }, (_, index) => ({
