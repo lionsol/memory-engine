@@ -159,10 +159,10 @@ test("normal production entrypoints cannot reach direct writable Core maintenanc
 });
 
 test("normal Core mutation remains delegated to explicit OpenClaw index sync after source write", () => {
-  const actions = source("lib/tools/memory-engine-actions.js");
-  const matches = actions.match(/syncIndexIfNeeded\("memory_engine\.add"\)/g) || [];
+  const binding = source("lib/application/add/bind-source.js");
+  const matches = binding.match(/syncIndexIfNeeded\("memory_engine\.add"\)/g) || [];
   assert.equal(matches.length, 1);
-  assert.match(actions, /appendSmartAdd/);
+  assert.match(binding, /appendSmartAdd/);
 });
 
 test("Console memory reads merge isolated Core facts with Engine metadata", () => {

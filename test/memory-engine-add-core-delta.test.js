@@ -445,6 +445,29 @@ test("memory_engine.add keeps the dedupe contract without a post Core snapshot",
   assert.deepEqual(harness.stats.lanceRows, []);
 });
 
+test("memory_engine.add leaves a deduped entry with an unverified source pending", async () => {
+  const harness = createDeltaHarness({
+    beforeIds: ["old-id"],
+    afterIds: ["old-id", "unverified-entry"],
+    appendResult: { appended: false, reason: "duplicate", entry_source: null },
+  });
+  const execute = createMemoryEngineExecute(harness.runtime);
+
+  assert.deepEqual(await execute("core-delta-unverified", { action: "add", text: "duplicate add" }), {
+    success: true,
+    deduped: true,
+    reason: "duplicate",
+    category: "raw_log",
+    derived_state: "pending",
+    needs_reconcile: true,
+    reconcile_reason: "entry_identity_unverified",
+  });
+  assert.equal(harness.stats.coreReadCount, 1);
+  assert.equal(harness.stats.syncCalls, 0);
+  assert.equal(harness.stats.lanceTableCalls, 0);
+  assert.deepEqual(harness.stats.engineInsertedIds, []);
+});
+
 test("memory_engine.add fails closed before append when the Core pre-snapshot fails", async () => {
   const harness = createDeltaHarness({ coreReadFailureAt: 1 });
   const execute = createMemoryEngineExecute(harness.runtime);
@@ -492,7 +515,7 @@ test("memory_engine.add reports index observation failure after source persisten
 });
 
 test("memory_engine.add source uses Core identity delta instead of Engine-row absence", () => {
-  const source = readFileSync(new URL("../lib/tools/memory-engine-actions.js", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../lib/application/add/bind-source.js", import.meta.url), "utf8");
 
   assert.match(source, /function readCoreChunkIdsForPath/);
   assert.match(source, /selectSmartAddCoreRows\(afterRows, entrySource\)/);

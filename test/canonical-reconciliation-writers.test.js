@@ -311,7 +311,7 @@ test("memory_engine.add propagates every new Core chunk through canonical vector
 });
 
 test("the three direct writers do not retain manual vector-row construction", () => {
-  const addSource = readFileSync(new URL("../lib/tools/memory-engine-actions.js", import.meta.url), "utf8");
+  const addSource = readFileSync(new URL("../lib/application/add/propagate-vector.js", import.meta.url), "utf8");
   const orphanSource = readFileSync(new URL("../lib/checkpoint/orphan-repair.js", import.meta.url), "utf8");
 
   assert.match(addSource, /getCanonicalMemoryById/);

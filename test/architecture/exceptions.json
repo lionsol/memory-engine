@@ -11,7 +11,5 @@
   "cycle lib/runtime-authority/dry-run.js -> lib/runtime-authority/factory.js",
   "cycle lib/runtime-authority/factory.js -> lib/runtime-authority/dry-run.js",
   "offline lib/recall/hybrid-search.js -> lib/recall/hybrid/offline-rerank-profile.js",
-  "offline lib/recall/hybrid/recent-canary-shadow.js -> lib/recall/hybrid/recent-shadow-audit.js",
-  "storage lib/tools/memory-engine-actions.js -> SQL.prepare",
-  "storage lib/tools/memory-engine-actions.js -> lib/db/stable-memory-identity.cjs"
+  "offline lib/recall/hybrid/recent-canary-shadow.js -> lib/recall/hybrid/recent-shadow-audit.js"
 ]
