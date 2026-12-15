@@ -5,7 +5,18 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const entries = ["index.js", "lib/services/memory-engine-cli-service.js", "lib/recall/hybrid-search.js"];
 const sourceFile = /\.(?:js|mjs|cjs)$/;
-const offline = /^(?:lib\/benchmark\/|lib\/recall\/hybrid\/(?:offline-rerank-profile|recent-shadow-audit)\.js$)/;
+const offlineFiles = new Set([
+  "lib/ops/recent-rollout-readiness-audit.js",
+  "lib/quality/recent-shadow-audit.js",
+  "lib/recall/hybrid/offline-rerank-profile.js",
+  "lib/recall/hybrid/recent-performance-probe.js",
+  "lib/recall/hybrid/recent-rollout-readiness-audit.js",
+  "lib/recall/hybrid/recent-shadow-audit.js",
+]);
+
+function isOfflineModule(file) {
+  return file.startsWith("lib/benchmark/") || offlineFiles.has(file);
+}
 
 // Source inventory for the repository's literal import conventions. No module is executed.
 export function specifiers(source) {
@@ -62,12 +73,12 @@ export function violations(graph, roots = entries) {
   for (const [from, targets] of graph) {
     for (const to of targets) {
       const edge = from + " -> " + to;
-      if (production.has(from) && offline.test(to)) violations.add("offline " + edge);
+      if (production.has(from) && isOfflineModule(to)) violations.add("offline " + edge);
       if (from.startsWith("lib/domain/") && !/^lib\/(domain|contracts)\//.test(to))
         violations.add("domain " + edge);
       if (from.startsWith("lib/contracts/") && !to.startsWith("lib/contracts/"))
         violations.add("contracts " + edge);
-      if (/^lib\/(application|recall|db)\//.test(from) && /^lib\/(tools|services|benchmark)\//.test(to))
+      if (!isOfflineModule(from) && /^lib\/(application|recall|db)\//.test(from) && /^lib\/(tools|services|benchmark)\//.test(to))
         violations.add("reverse " + edge);
       if (from.startsWith("lib/tools/") && /^(SQL\.prepare|lib\/db\/|better-sqlite3|@lancedb\/)/.test(to))
         violations.add("storage " + edge);

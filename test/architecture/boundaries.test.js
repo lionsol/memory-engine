@@ -27,6 +27,21 @@ test("guard catches transitive offline imports, reversed dependencies and cycles
   }
 });
 
+test("guard classifies relocated Recent audits and their compatibility files as offline", () => {
+  const audits = [
+    "lib/ops/recent-rollout-readiness-audit.js",
+    "lib/quality/recent-shadow-audit.js",
+    "lib/recall/hybrid/recent-performance-probe.js",
+  ];
+  const graph = new Map([
+    ["index.js", ["lib/recall/collection.js"]],
+    ["lib/recall/collection.js", audits],
+    ...audits.map(file => [file, []]),
+  ]);
+  assert.deepEqual(violations(graph, ["index.js"]),
+    audits.map(file => "offline lib/recall/collection.js -> " + file).sort());
+});
+
 test("architecture exceptions are an exact inventory; remove resolved edges and review additions", () => {
   const baseline = JSON.parse(readFileSync(new URL("./exceptions.json", import.meta.url)));
   assert.deepEqual(violations(inventory()), baseline);

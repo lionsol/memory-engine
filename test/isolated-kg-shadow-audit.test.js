@@ -490,7 +490,7 @@ test("query derivation, fingerprinting, canonicalization, and lexical-match pari
     assert.equal(kgShadowLexicalMatchScore("alpha beta", ["alpha", "beta"]), 1);
     assert.equal(kgShadowLexicalMatchScore("alpha", ["beta"]), 0);
 
-    const hybridSearchSource = readFileSync(resolve("lib/recall/hybrid-search.js"), "utf8");
+    const hybridSearchSource = readFileSync(resolve("lib/recall/hybrid/collect-candidates.js"), "utf8");
     assert.equal(hybridSearchSource.includes("function lexicalMatchScore(haystack, terms)"), true);
     assert.equal(hybridSearchSource.includes("return round4(matched / terms.length);"), true);
   } finally {

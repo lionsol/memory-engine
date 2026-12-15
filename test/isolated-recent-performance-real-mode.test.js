@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import {
   runRealRecentPerformanceProbe,
   runRecentPerformanceProbe,
-} from "../lib/recall/hybrid/recent-performance-probe.js";
+} from "../lib/benchmark/recent/recent-performance-probe.js";
 
 test("recent performance probe keeps synthetic mode available without a legacy Core attachment", async () => {
   const synthetic = await runRecentPerformanceProbe({

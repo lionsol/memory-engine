@@ -16,7 +16,7 @@ import {
   FILE_IDENTITY_ALLOWED,
   FILE_IDENTITY_BLOCKED,
   FILE_IDENTITY_ERROR,
-} from "../lib/recall/hybrid/recent-rollout-readiness-audit.js";
+} from "../lib/ops/recent-rollout-readiness-audit.js";
 
 function createFixtureRoot() {
   return mkdtempSync(join(tmpdir(), "memory-engine-recent-rollout-"));

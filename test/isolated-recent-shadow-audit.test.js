@@ -15,7 +15,7 @@ import {
   fingerprintRecentShadowValue,
   NO_HIT_CONTROL_QUERY,
   runRecentShadowAudit,
-} from "../lib/recall/hybrid/recent-shadow-audit.js";
+} from "../lib/quality/recent-shadow-audit.js";
 
 function createFixtureRoot() {
   return mkdtempSync(join(tmpdir(), "memory-engine-recent-shadow-"));

@@ -7,6 +7,7 @@ import test from "node:test";
 
 import { createIsolatedHybridDbAccessScope } from "../lib/recall/hybrid/db-access.js";
 import { hybridSearch } from "../lib/recall/hybrid-search.js";
+import { runOfflineHybridSearch } from "../lib/benchmark/rerank/offline-hybrid-search.js";
 
 const IDS = Object.freeze({
   a: "canonical-memory-a-full-id",
@@ -144,11 +145,15 @@ function assertHybridSetupTimings(timings) {
   }
 }
 
-test("without the internal profile, Hybrid fills canonical failures without activating rerank", async () => {
+test("production Hybrid ignores offline profiles and fills canonical failures", async () => {
   const fixture = createFixture();
   try {
     const runtime = createRuntime(fixture, vectorEntries());
     const first = await hybridSearch("offline-profile-query", { topK: 3 }, runtime);
+
+    Object.defineProperty(runtime, "offlineRerankProfile", {
+      get() { assert.fail("production search must not inspect an offline profile"); },
+    });
     const second = await hybridSearch("offline-profile-query", { topK: 3 }, runtime);
 
     assert.deepEqual(first.results, second.results);
@@ -168,20 +173,19 @@ test("offline profile uses candidateDepth, excludes archived/missing candidates,
   const fixture = createFixture();
   const adapterTexts = [];
   try {
-    const runtime = createRuntime(fixture, vectorEntries(), {
-      offlineRerankProfile: profile(async (_query, texts) => {
-        adapterTexts.push(...texts);
-        return {
-          scores: texts.map((text, index) => ({
-            index,
-            score: text.includes("FULL TEXT D") ? 1 : 0.1 - index / 100,
-          })),
-          identity: "fake-offline-reranker",
-          usage: { total_tokens: texts.length },
-        };
-      }),
+    const runtime = createRuntime(fixture, vectorEntries());
+    const rerankProfile = profile(async (_query, texts) => {
+      adapterTexts.push(...texts);
+      return {
+        scores: texts.map((text, index) => ({
+          index,
+          score: text.includes("FULL TEXT D") ? 1 : 0.1 - index / 100,
+        })),
+        identity: "fake-offline-reranker",
+        usage: { total_tokens: texts.length },
+      };
     });
-    const result = await hybridSearch("offline-profile-query", { topK: 3 }, runtime);
+    const result = await runOfflineHybridSearch("offline-profile-query", { topK: 3 }, runtime, rerankProfile);
 
     assertHybridStageTimings(result.debug.hybrid_stage_timings);
     assertHybridSetupTimings(result.debug.hybrid_setup_timings);
@@ -270,23 +274,21 @@ test("offline profile uses candidateDepth, excludes archived/missing candidates,
 test("control and rerank use the same valid canonical candidate set", async () => {
   const fixture = createFixture();
   try {
-    const controlRuntime = createRuntime(fixture, vectorEntries(), {
-      offlineRerankProfile: profile(() => {
-        throw new Error("disabled profile must not call adapter");
-      }, { executeRerank: false }),
-    });
-    const control = await hybridSearch("offline-profile-query", { topK: 3 }, controlRuntime);
+    const controlRuntime = createRuntime(fixture, vectorEntries());
+    const controlProfile = profile(() => {
+      throw new Error("disabled profile must not call adapter");
+    }, { executeRerank: false });
+    const control = await runOfflineHybridSearch("offline-profile-query", { topK: 3 }, controlRuntime, controlProfile);
     assert.deepEqual(control.results.map(item => item.memory_id), [IDS.a, IDS.b, IDS.c]);
     assert.equal(control.debug.offline_rerank.valid_candidate_count, 4);
     assert.equal(control.debug.offline_rerank.excluded_count, 1);
     assert.equal(control.debug.offline_rerank.rerank_reason, "profile_rerank_disabled");
 
-    const rerankRuntime = createRuntime(fixture, vectorEntries(), {
-      offlineRerankProfile: profile(async (_query, texts) => ({
-        scores: texts.map((_, index) => ({ index, score: index === 3 ? 9 : 1 })),
-      })),
-    });
-    const reranked = await hybridSearch("offline-profile-query", { topK: 3 }, rerankRuntime);
+    const rerankRuntime = createRuntime(fixture, vectorEntries());
+    const rerankProfile = profile(async (_query, texts) => ({
+      scores: texts.map((_, index) => ({ index, score: index === 3 ? 9 : 1 })),
+    }));
+    const reranked = await runOfflineHybridSearch("offline-profile-query", { topK: 3 }, rerankRuntime, rerankProfile);
     assert.equal(reranked.debug.offline_rerank.valid_candidate_count, 4);
     assert.equal(reranked.debug.offline_rerank.excluded_count, control.debug.offline_rerank.excluded_count);
     assert.deepEqual(reranked.results.map(item => item.memory_id), [IDS.d, IDS.a, IDS.b]);
@@ -307,15 +309,11 @@ test("control and rerank use the same valid canonical candidate set", async () =
 test("offline topK truncation is separate from canonical pool exclusions", async () => {
   const fixture = createFixture();
   try {
-    const result = await hybridSearch("offline-profile-query", { topK: 2 }, createRuntime(
-      fixture,
-      vectorEntries().filter(entry => entry.id !== IDS.missing),
-      {
-        offlineRerankProfile: profile(() => {
-          throw new Error("disabled profile must not call adapter");
-        }, { candidateDepth: 4, executeRerank: false }),
-      },
-    ));
+    const runtime = createRuntime(fixture, vectorEntries().filter(entry => entry.id !== IDS.missing));
+    const controlProfile = profile(() => {
+      throw new Error("disabled profile must not call adapter");
+    }, { candidateDepth: 4, executeRerank: false });
+    const result = await runOfflineHybridSearch("offline-profile-query", { topK: 2 }, runtime, controlProfile);
 
     assert.deepEqual(result.results.map(item => item.memory_id), [IDS.a, IDS.b]);
     assert.deepEqual(result.debug.offline_rerank.canonical_pool, {
@@ -341,20 +339,22 @@ test("offline topK truncation is separate from canonical pool exclusions", async
 test("invalid response and timeout fall back to the same-profile control order", async () => {
   const fixture = createFixture();
   try {
-    const invalid = await hybridSearch("offline-profile-query", { topK: 3 }, createRuntime(fixture, vectorEntries(), {
-      offlineRerankProfile: profile(async () => ({
+    const invalid = await runOfflineHybridSearch(
+      "offline-profile-query", { topK: 3 }, createRuntime(fixture, vectorEntries()),
+      profile(async () => ({
         scores: [{ index: 0, score: 1 }],
         usage: { total_tokens: 7 },
       })),
-    }));
+    );
     assert.equal(invalid.debug.offline_rerank.rerank_reason, "invalid_response");
     assert.deepEqual(invalid.results.map(item => item.memory_id), [IDS.a, IDS.b, IDS.c]);
 
     let resolveLate;
     const late = new Promise(resolve => { resolveLate = resolve; });
-    const timeout = await hybridSearch("offline-profile-query", { topK: 3 }, createRuntime(fixture, vectorEntries(), {
-      offlineRerankProfile: profile(async () => late, { deadlineMs: 10 }),
-    }));
+    const timeout = await runOfflineHybridSearch(
+      "offline-profile-query", { topK: 3 }, createRuntime(fixture, vectorEntries()),
+      profile(async () => late, { deadlineMs: 10 }),
+    );
     assert.equal(timeout.debug.offline_rerank.rerank_reason, "timeout");
     assert.deepEqual(timeout.results.map(item => item.memory_id), [IDS.a, IDS.b, IDS.c]);
     resolveLate({ scores: [{ index: 0, score: 9 }, { index: 1, score: 8 }, { index: 2, score: 7 }, { index: 3, score: 6 }] });
@@ -370,12 +370,13 @@ test("invalid profile parameters reject before opening the database", async () =
   let adapterCalls = 0;
   try {
     await assert.rejects(
-      () => hybridSearch("offline-profile-query", { topK: 3 }, createRuntime(fixture, vectorEntries(), {
-        offlineRerankProfile: profile(async () => {
+      () => runOfflineHybridSearch(
+        "offline-profile-query", { topK: 3 }, createRuntime(fixture, vectorEntries()),
+        profile(async () => {
           adapterCalls += 1;
           return { scores: [] };
         }, { candidateDepth: 2 }),
-      })),
+      ),
       /candidate_depth_must_be_integer_between_top_k_and_50/,
     );
     assert.equal(adapterCalls, 0);
@@ -389,12 +390,13 @@ test("control still validates the text budget before any adapter call", async ()
   let adapterCalls = 0;
   try {
     await assert.rejects(
-      () => hybridSearch("offline-profile-query", { topK: 3 }, createRuntime(fixture, vectorEntries(), {
-        offlineRerankProfile: profile(async () => {
+      () => runOfflineHybridSearch(
+        "offline-profile-query", { topK: 3 }, createRuntime(fixture, vectorEntries()),
+        profile(async () => {
           adapterCalls += 1;
           return { scores: [] };
         }, { executeRerank: false, maxTotalCodePoints: 1 }),
-      })),
+      ),
       /canonical_rerank_text_total_code_points_exceeds_budget/,
     );
     assert.equal(adapterCalls, 0);

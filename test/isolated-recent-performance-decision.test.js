@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import {
   compareSqlRewriteStrategies,
   deriveRecentPerformanceDecision,
-} from "../lib/recall/hybrid/recent-performance-probe.js";
+} from "../lib/benchmark/recent/recent-performance-probe.js";
 
 function cell(branch, limit, p95_ms, median_ms = p95_ms, extra = {}) {
   return {

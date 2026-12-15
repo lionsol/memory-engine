@@ -6,7 +6,7 @@ import { batchReinforce, resolvePrefixes } from "../lib/memory-confidence.js";
 import { MEMORY_ENGINE_TOOL_NAMES } from "../lib/tools/register-memory-engine-tools.js";
 
 test("hybrid search SQL uses bound LIMIT parameters and no silent catch blocks", () => {
-  const source = readFileSync(new URL("../lib/recall/hybrid-search.js", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../lib/recall/hybrid/collect-candidates.js", import.meta.url), "utf8");
 
   assert.equal(/\bLIMIT\s+\$\{/.test(source), false);
   assert.equal(/\bcatch\s*\{\s*\}/.test(source), false);
