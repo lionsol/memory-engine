@@ -103,6 +103,18 @@ function createUpdateRuntime(ids, overrides = {}) {
   };
 }
 
+test("memory_engine update reports truncated ambiguous IDs without writing", async () => {
+  const ids = ["shared-aaaaaaaaaaaaaaaa", "shared-bbbbbbbbbbbbbbbb"];
+  const { runtime, updates } = createUpdateRuntime(ids);
+  const execute = createMemoryEngineExecute(runtime);
+
+  assert.deepEqual(await execute("update", { action: "update", chunk_id: "shared-", hit: true }), {
+    error: "multiple matches",
+    matches: ids.map(id => id.slice(0, 16)),
+  });
+  assert.deepEqual(updates, []);
+});
+
 function createGetRuntime(coreRows, engineRows = []) {
   const queries = [];
   const coreDb = {
