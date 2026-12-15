@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { inventory, reachable, specifiers, violations } from "../../tools/architecture/dependencies.mjs";
 import * as actions from "../../lib/tools/memory-engine-actions.js";
+import * as hybrid from "../../lib/recall/hybrid-search.js";
 import { MEMORY_ENGINE_TOOL_NAMES } from "../../lib/tools/register-memory-engine-tools.js";
 
 test("literal imports include side effects, re-exports, CommonJS and dynamic import", () => {
@@ -47,10 +48,27 @@ test("architecture exceptions are an exact inventory; remove resolved edges and 
   assert.deepEqual(violations(inventory()), baseline);
 });
 
-test("tool names and executor exports remain compatible", () => {
+test("tool and production Hybrid entrypoint exports remain compatible", () => {
   assert.deepEqual([...MEMORY_ENGINE_TOOL_NAMES].sort(), ["memory_engine", "memory_engine_get", "memory_engine_search"]);
-  for (const name of ["createMemoryEngineExecute", "createMemoryEngineGetExecute", "createMemoryEngineSearchExecute"]) {
-    assert.equal(typeof actions[name], "function");
+  assert.deepEqual(Object.keys(actions).sort(), [
+    "createMemoryEngineExecute", "createMemoryEngineGetExecute", "createMemoryEngineSearchExecute",
+  ]);
+  assert.deepEqual(Object.keys(hybrid).sort(), [
+    "hybridSearch", "inferCategoryFromPath", "resolveSearchNowSec", "validateSearchNowSec",
+  ]);
+  for (const entry of [...Object.values(actions), ...Object.values(hybrid)]) assert.equal(typeof entry, "function");
+});
+
+test("Search result projection does not load archive or episode readers", () => {
+  const dependencies = reachable(inventory(), "lib/tools/search-result.js");
+  assert.equal(dependencies.has("lib/checkpoint/derived-summary-markers.cjs"), true);
+  for (const path of [
+    "lib/checkpoint/derived-summary-read.cjs",
+    "lib/checkpoint/derived-summary.js",
+    "lib/checkpoint/episode-projection.cjs",
+    "lib/checkpoint/summary-memory-archive.cjs",
+  ]) {
+    assert.equal(dependencies.has(path), false, path);
   }
 });
 

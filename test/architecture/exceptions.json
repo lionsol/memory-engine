@@ -1,10 +1,1 @@
-[
-  "cycle lib/checkpoint/derived-summary-locator.cjs -> lib/checkpoint/derived-summary.js",
-  "cycle lib/checkpoint/derived-summary-locator.cjs -> lib/checkpoint/episode-projection.cjs",
-  "cycle lib/checkpoint/derived-summary.js -> lib/checkpoint/derived-summary-locator.cjs",
-  "cycle lib/checkpoint/derived-summary.js -> lib/checkpoint/episode-projection.cjs",
-  "cycle lib/checkpoint/episode-projection.cjs -> lib/checkpoint/derived-summary-locator.cjs",
-  "cycle lib/checkpoint/episode-projection.cjs -> lib/checkpoint/derived-summary.js",
-  "cycle lib/runtime-authority/dry-run.js -> lib/runtime-authority/factory.js",
-  "cycle lib/runtime-authority/factory.js -> lib/runtime-authority/dry-run.js"
-]
+[]

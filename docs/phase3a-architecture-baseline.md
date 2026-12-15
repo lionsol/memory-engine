@@ -1,5 +1,7 @@
 # Phase 3A · 拆分前的行为与依赖基线
 
+当前源码结构和收尾验收见 [Phase 3G 架构收尾与验收](phase3g-architecture-closure.md)。
+
 状态为本地工程基线，不改变工具协议、检索策略、存储或部署。以下行号以 [合并提交 28b8c6d](https://github.com/lionsol/memory-engine/commit/28b8c6d2a2fbd3b390b56ac16920c7f6962c252f) 为准。
 
 ## 入口与职责批注
