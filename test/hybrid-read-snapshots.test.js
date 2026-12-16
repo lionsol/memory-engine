@@ -9,7 +9,7 @@ import { archivedIdsFromConfidenceMap } from "../lib/recall/hybrid/channels/fts-
 import { collectHybridCandidates } from "../lib/recall/hybrid/collect-candidates.js";
 
 import { evaluateKgTextIdInvariant } from "../lib/recall/hybrid/kg-id-invariant.js";
-import { evaluateRecentTextIdInvariant } from "../lib/recall/hybrid/recent-access.js";
+import { evaluateRecentTextIdInvariant, loadArchivedIds } from "../lib/recall/hybrid/recent-access.js";
 
 test("compact SQLite snapshots preserve every field, ID type and isolation decision", t => {
   const db = new Database(":memory:");
@@ -85,19 +85,23 @@ test("WAL reads stay consistent across batches and see concurrent updates on the
     for (const flag of [-1, 2, "yes", null, 0.25]) insert.run("flag-" + flag, flag);
   })();
   const expected = new Map(readConfidenceRows(reader).map(row => [row.chunk_id, row]));
+  const original = loadArchivedIds(fn => fn(reader));
   const snapshot = openConfidenceSnapshot(reader, true);
   assert.equal(reader.inTransaction, true);
   const source = snapshot.confidenceMap;
   writer.exec("UPDATE memory_confidence SET confidence = .2, is_archived = 1 WHERE chunk_id = '0'");
   assert.deepEqual(new Set(archivedIdsFromConfidenceMap(source)), new Set(archivedIdsFromConfidenceMap(expected)));
   assert.deepEqual(source.forIds([...expected.keys(), "0", "missing", 5, null]), expected);
+  const recent = loadArchivedIds(() => assert.fail("unexpected scan"), source.archivedRows);
+  assert.equal(recent.ok, true);
+  assert.deepEqual(recent.archived_ids.sort(), original.archived_ids.sort());
   assert.deepEqual(source.forIds([]), new Map());
   assert.equal(source.forIds(["0"]).get("0").confidence, .8);
   snapshot.close();
   assert.equal(reader.inTransaction, false);
   const next = openConfidenceSnapshot(reader, true);
   assert.equal(next.confidenceMap.forIds(["0"]).get("0").confidence, .2);
-  assert.ok(next.confidenceMap.archivedIds().includes("0"));
+  assert.ok(archivedIdsFromConfidenceMap(next.confidenceMap).includes("0"));
   next.close();
 });
 
