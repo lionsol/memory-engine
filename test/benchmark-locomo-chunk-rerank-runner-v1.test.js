@@ -14,6 +14,7 @@ import {
   runLocomoChunkRerankCli,
 } from "../bin/run-locomo-chunk-rerank-v1.mjs";
 
+const REPOSITORY_ROOT = join(import.meta.dirname, "..");
 const INPUT_SOURCE = "/home/lionsol/.openclaw/workspace/q3-locomo-v1.2/runs/q3-locomo-chunk-fts-rerank-v1/input";
 const HISTORICAL_RUN_COMMIT = "287bfafcab98b1655d551a41d2d304a15948247d";
 
@@ -52,7 +53,7 @@ function fakeTransport(calls) {
 async function seedHistoricalStoppedFixture(root, calls) {
   await runLocomoChunkRerank({
     root,
-    repositoryRoot: "/home/lionsol/.openclaw/workspace/plugins/memory-engine",
+    repositoryRoot: REPOSITORY_ROOT,
     apiKey: "test-only",
     transport: fakeTransport(calls),
     sleep: async () => {},
@@ -154,7 +155,7 @@ test("check-only validates the frozen chunk inputs without transport", async () 
   try {
     const result = await runLocomoChunkRerank({
       root,
-      repositoryRoot: "/home/lionsol/.openclaw/workspace/plugins/memory-engine",
+      repositoryRoot: REPOSITORY_ROOT,
       checkOnly: true,
     });
     assert.equal(result.check_only, true);
@@ -208,7 +209,7 @@ test("zero-provider persistence records scores, identity, usage, budget, and res
   try {
     const first = await runLocomoChunkRerank({
       root,
-      repositoryRoot: "/home/lionsol/.openclaw/workspace/plugins/memory-engine",
+      repositoryRoot: REPOSITORY_ROOT,
       apiKey: "test-only",
       transport: fakeTransport(calls),
       sleep: async () => {},
@@ -237,7 +238,7 @@ test("zero-provider persistence records scores, identity, usage, budget, and res
 
     const second = await runLocomoChunkRerank({
       root,
-      repositoryRoot: "/home/lionsol/.openclaw/workspace/plugins/memory-engine",
+      repositoryRoot: REPOSITORY_ROOT,
       apiKey: "test-only",
       transport: fakeTransport(calls),
       sleep: async () => {},
@@ -288,7 +289,7 @@ test("an unconfirmed inflight request becomes unknown and is never resent", asyn
   try {
     await runLocomoChunkRerank({
       root,
-      repositoryRoot: "/home/lionsol/.openclaw/workspace/plugins/memory-engine",
+      repositoryRoot: REPOSITORY_ROOT,
       apiKey: "test-only",
       transport: fakeTransport(calls),
       sleep: async () => {},
@@ -303,7 +304,7 @@ test("an unconfirmed inflight request becomes unknown and is never resent", asyn
     await assert.rejects(
       () => runLocomoChunkRerank({
         root,
-        repositoryRoot: "/home/lionsol/.openclaw/workspace/plugins/memory-engine",
+        repositoryRoot: REPOSITORY_ROOT,
         apiKey: "test-only",
         transport: fakeTransport(calls),
         sleep: async () => {},
@@ -327,7 +328,7 @@ test("recovery plan validates the historical stopped state without mutating it",
     const before = readFileSync(statePath, "utf8");
     const plan = prepareLocomoChunkRerankRecovery({
       root,
-      repositoryRoot: "/home/lionsol/.openclaw/workspace/plugins/memory-engine",
+      repositoryRoot: REPOSITORY_ROOT,
     });
     assert.equal(plan.status, "prepared");
     assert.equal(plan.historical_execution_config.deadline_ms, 2_000);
@@ -355,7 +356,7 @@ test("confirmed recovery does not resend completed cases and creates a new unkno
     const { statePath, unknownCase } = await seedHistoricalStoppedFixture(root, calls);
     await runLocomoChunkRerank({
       root,
-      repositoryRoot: "/home/lionsol/.openclaw/workspace/plugins/memory-engine",
+      repositoryRoot: REPOSITORY_ROOT,
       apiKey: "test-only",
       transport: fakeTransport(calls),
       sleep: async () => {},
@@ -399,7 +400,7 @@ test("recovery invalid response stops and preserves cumulative budget and histor
     await assert.rejects(
       () => runLocomoChunkRerank({
         root,
-        repositoryRoot: "/home/lionsol/.openclaw/workspace/plugins/memory-engine",
+        repositoryRoot: REPOSITORY_ROOT,
         apiKey: "test-only",
         transport: failingTransport,
         sleep: async () => {},
