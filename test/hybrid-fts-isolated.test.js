@@ -18,6 +18,7 @@ import {
 } from "../query-utils.js";
 import {
   archivedIdsFromConfidenceMap,
+  buildIsolatedFtsSql,
   isArchivedLikeLegacySql,
   mergeFtsConfidenceRow,
 } from "../lib/recall/hybrid/channels/fts-query.js";
@@ -936,4 +937,31 @@ test("confidence merge keeps special IDs as data, not SQL", () => {
   const merged = mergeFtsConfidenceRow({ id: SPECIAL_ACTIVE_ID, text: "x" }, new Map([[SPECIAL_ACTIVE_ID, { is_archived: 0, category: null }]]));
   assert.equal(merged.id, SPECIAL_ACTIVE_ID);
   assert.equal(merged.is_archived, 0);
+});
+
+test("FTS exclusion builds a non-correlated set before LIMIT and ignores null archive entries", t => {
+  const fixture = createFixture();
+  const db = new Database(fixture.corePath);
+  t.after(() => {
+    db.close();
+    rmSync(fixture.root, { recursive: true, force: true });
+  });
+  db.exec("ALTER TABLE chunks ADD COLUMN sample_id TEXT DEFAULT 's'");
+  const unused = Array.from({ length: 2000 }, (_, i) => String(i));
+  for (const sampleScoped of [false, true]) {
+    for (const stableFallbackOrder of [false, true]) {
+      const sql = buildIsolatedFtsSql({ stableFallbackOrder, sampleScoped });
+      const args = sampleScoped ? ["needle", "s"] : ["needle"];
+      const query = db.prepare(sql);
+      const all = query.all(...args, "[]", 100);
+      const excluded = [all[0].id, ARCHIVED_ID];
+      const payload = JSON.stringify([null, ARCHIVED_ID, ...excluded, ...unused]);
+      const expected = all.filter(row => !excluded.includes(row.id));
+      assert.ok(expected.length >= 3);
+      assert.deepEqual(query.all(...args, payload, 3), expected.slice(0, 3));
+      assert.deepEqual(query.all(...args, "[null]", 100), all);
+      const plan = db.prepare("EXPLAIN QUERY PLAN " + sql).all(...args, payload, 3);
+      assert.equal(plan.some(row => row.detail.includes("CORRELATED")), false);
+    }
+  }
 });
