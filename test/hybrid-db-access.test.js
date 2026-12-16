@@ -89,6 +89,7 @@ test("production isolated factory exposes all channel capabilities and main-only
 
     const result = await withHybridDbAccessScope(async access => {
       assert.deepEqual(access.capabilities, {
+        dedicatedEngineReader: true,
         isolatedFts: true,
         isolatedKg: true,
         isolatedRecent: true,
