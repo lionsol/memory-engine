@@ -155,6 +155,11 @@
           }
         }
       },
+      "explicitSearchStrategy": {
+        "type": "string",
+        "enum": ["legacy", "fast", "balanced", "accurate"],
+        "description": "Opt-in explicit Top-3 ranking. Balanced and accurate use 8B reranking only with explicitSearchRerankProvider enabled. Omit for legacy."
+      },
       "explicitSearchRerankControl": {
         "type": "object",
         "additionalProperties": false,
@@ -178,7 +183,7 @@
           "enabled": {
             "type": "boolean",
             "default": false,
-            "description": "Enable the experimental SiliconFlow Qwen3-Reranker-0.6B explicit-search rerank path"
+            "description": "Enable SiliconFlow explicit-search reranking (0.6B legacy, 8B for balanced/accurate Top-3)"
           }
         }
       },
