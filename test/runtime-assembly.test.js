@@ -323,6 +323,7 @@ test("DB runtime pins Core and Engine paths after assembly", () => {
 
     assembly.database.withHybridDbAccessScope(access => {
       assert.deepEqual(access.capabilities, {
+        dedicatedEngineReader: true,
         isolatedFts: true,
         isolatedKg: true,
         isolatedRecent: true,
