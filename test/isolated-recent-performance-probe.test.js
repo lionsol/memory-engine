@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import {
   MAX_PUBLIC_REPORT_BYTES,
   runRecentPerformanceProbe,
-} from "../lib/recall/hybrid/recent-performance-probe.js";
+} from "../lib/benchmark/recent/recent-performance-probe.js";
 
 test("recent performance probe returns a privacy-safe aggregated public report", async () => {
   const report = await runRecentPerformanceProbe({

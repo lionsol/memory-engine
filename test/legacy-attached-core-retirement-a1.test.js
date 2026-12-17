@@ -185,8 +185,8 @@ test("production consumers no longer rely on the attached engine-db boundary", (
     "lib/quality/legacy-singleton-review.js",
     "lib/quality/confirmed-legacy-singleton-stale-cleanup.js",
     "lib/quality/confirmed-smart-add-propagation-stale-cleanup.js",
-    "lib/recall/hybrid/recent-performance-probe.js",
-    "lib/recall/hybrid/recent-rollout-readiness-audit.js",
+    "lib/benchmark/recent/recent-performance-probe.js",
+    "lib/ops/recent-rollout-readiness-audit.js",
     "bin/export-archived-raw-log-rescue-candidates.cjs",
   ];
   for (const relativePath of consumerFiles) {
@@ -196,7 +196,7 @@ test("production consumers no longer rely on the attached engine-db boundary", (
   for (const relativePath of consumerFiles) {
     const source = readFileSync(resolve(repoRoot, relativePath), "utf8");
     assert.doesNotMatch(source, /ATTACH\s+DATABASE/i);
-    if (relativePath !== "lib/recall/hybrid/recent-performance-probe.js") {
+    if (relativePath !== "lib/benchmark/recent/recent-performance-probe.js") {
       assert.doesNotMatch(source, /(?:FROM|JOIN|UPDATE|DELETE\s+FROM|INSERT\s+INTO)\s+core\./i);
     }
   }
@@ -206,7 +206,7 @@ test("production consumers no longer rely on the attached engine-db boundary", (
   assert.doesNotMatch(engineSource, /patchWriteGuards|assertNoCoreWrites/);
 
   const retiredProbeSource = readFileSync(
-    resolve(repoRoot, "lib/recall/hybrid/recent-performance-probe.js"),
+    resolve(repoRoot, "lib/benchmark/recent/recent-performance-probe.js"),
     "utf8",
   );
   assert.match(retiredProbeSource, /denyLegacyAttachedCore/);

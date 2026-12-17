@@ -109,7 +109,7 @@ test("candidate metadata helper has no unbounded Core query for an empty candida
 });
 
 test("hybrid setup no longer contains the full Core metadata snapshot query", () => {
-  const source = readFileSync(new URL("../lib/recall/hybrid-search.js", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../lib/recall/hybrid/collect-candidates.js", import.meta.url), "utf8");
   assert.match(source, /SELECT id FROM chunks/);
   assert.doesNotMatch(source, /SELECT id, path, updated_at FROM chunks/);
 });

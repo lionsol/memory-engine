@@ -8,6 +8,7 @@ import {
   detectRelatedConflicts,
   detectRelatedConflictsIsolated,
 } from "../lib/lifecycle/operations.js";
+import { createMemoryEngineExecute } from "../lib/tools/memory-engine-actions.js";
 
 function createDb() {
   const db = new Database(":memory:");
@@ -96,6 +97,43 @@ test("applyKgBridge writes one shared payload to the newest eligible rows", () =
     assert.equal(db.prepare("SELECT kg_data FROM memory_confidence WHERE chunk_id = 'middle'").get().kg_data !== null, true);
     assert.equal(db.prepare("SELECT kg_data FROM memory_confidence WHERE chunk_id = 'oldest'").get().kg_data, null);
     assert.deepEqual(completed, [{ nodes: 1, edges: 1, chunks_updated: 2 }]);
+  } finally {
+    db.close();
+  }
+});
+
+test("KG bridge action accepts legacy graph fields and opens only Engine after parsing", async () => {
+  const db = createDb();
+  try {
+    db.prepare("INSERT INTO memory_confidence (chunk_id, category) VALUES ('target', 'kg_node')").run();
+    const kgPath = "/fixture/knowledge-graph.json";
+    const execute = createMemoryEngineExecute({
+      kgPath,
+      existsSync: file => file === kgPath,
+      readFileSync(file, encoding) {
+        assert.equal(file, kgPath);
+        assert.equal(encoding, "utf-8");
+        return JSON.stringify({
+          concepts: [{ name: "first" }],
+          relationships: [{ from: "first", to: "second" }],
+        });
+      },
+      withCoreDb: () => assert.fail("KG bridge must not read Core"),
+      withEngineDb: fn => fn(db),
+    });
+    assert.deepEqual(await execute("kg", { action: "kg-bridge" }), {
+      success: true, nodes: 1, edges: 1, chunks_updated: 1, dry_run: false,
+    });
+    const graph = JSON.parse(db.prepare("SELECT kg_data FROM memory_confidence").pluck().get());
+    assert.deepEqual(graph.edges, [{ source: "first", target: "second", type: "RELATED_TO" }]);
+
+    const parseFailure = createMemoryEngineExecute({
+      kgPath,
+      existsSync: () => true,
+      readFileSync: () => "invalid JSON",
+      withEngineDb: () => assert.fail("malformed KG must fail before Engine access"),
+    });
+    assert.match((await parseFailure("kg", { action: "kg-bridge" })).error, /JSON/);
   } finally {
     db.close();
   }

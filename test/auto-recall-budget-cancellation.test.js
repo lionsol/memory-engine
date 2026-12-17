@@ -170,24 +170,26 @@ test("mid-body abort settles once and ignores a late successful response", async
   assert.equal(fixture.state.destroys, 2);
 });
 
-test("shared budget cancels the real AutoRecall to Hybrid/vector/embedding chain without fallback or positive writes", async () => {
+test("shared budget cancels the real AutoRecall to Hybrid/vector/embedding chain without fallback or positive writes", async t => {
+  const timeoutMs = 100;
+  let now = 1_000;
+  t.mock.method(performance, "now", () => now);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+
   const events = [];
   const apiFixture = makeApi(events);
   const db = makeBudgetDb();
-  const embedding = requestFixture({
-    onRequest: ({ state }) => {
-      // The transport is intentionally never completed; cancellation must
-      // destroy it and prevent the manager/recent fallback from running.
-      state.lateResponse = true;
-    },
-  });
+  const requestStarted = Promise.withResolvers();
+  const embedding = requestFixture({ onRequest: () => requestStarted.resolve(true) });
   let embeddingOptions = null;
   const generateEmbeddingRuntime = (text, options) => {
     embeddingOptions = options;
     return generateEmbedding(text, {
-    cfg: { models: { providers: { siliconflow: { apiKey: "test-key" } } } },
-    requestImpl: embedding.requestImpl,
-    ...options,
+      cfg: { models: { providers: { siliconflow: { apiKey: "test-key" } } } },
+      requestImpl: embedding.requestImpl,
+      ...options,
+      // Keep the adapter deadline later so this case exercises the shared abort signal.
+      deadlineMs: options.deadlineMs + 1,
     });
   };
   const runtime = makeRuntime({
@@ -202,7 +204,7 @@ test("shared budget cancels the real AutoRecall to Hybrid/vector/embedding chain
   });
   const lifecycle = createAutoRecallHookLifecycle({
     api: apiFixture.api,
-    autoRecallConfig: { enabled: true, topK: 2, timeoutMs: 100 },
+    autoRecallConfig: { enabled: true, topK: 2, timeoutMs },
     recordMemoryEvent: event => events.push(event),
     withDb: callback => callback(db),
     batchReinforce: () => {
@@ -212,17 +214,22 @@ test("shared budget cancels the real AutoRecall to Hybrid/vector/embedding chain
   });
   lifecycle.register(runtime);
   const hook = apiFixture.hooks.find(item => item.name === "before_prompt_build").handler;
-  await hook({ prompt: "find the memory", runId: "run-cancel" }, {
+  const pending = hook({ prompt: "find the memory", runId: "run-cancel" }, {
     agentId: "edi",
     runId: "run-cancel",
     sessionId: "session-cancel",
     trigger: "user",
   });
+  assert.equal(await Promise.race([requestStarted.promise, pending.then(() => false)]), true);
+  now += timeoutMs;
+  t.mock.timers.tick(timeoutMs);
+  await pending;
 
   assert.equal(embedding.state.calls, 1);
   assert.equal(embedding.state.destroys, 1);
   assert.equal(typeof embeddingOptions?.signal?.addEventListener, "function");
-  assert.equal(Number.isFinite(embeddingOptions?.deadlineMs), true);
+  assert.equal(embeddingOptions.deadlineMs, timeoutMs);
+  assert.equal(embeddingOptions.signal.aborted, true);
   assert.equal(db.recentQueries, 0);
   assert.equal(events.some(event => event.event_type === "memory_candidate_retrieved"), false);
   assert.equal(events.some(event => event.event_type === "memory_injected"), false);

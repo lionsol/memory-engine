@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import Database from "better-sqlite3";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { inventory, reachable } from "../tools/architecture/dependencies.mjs";
 
 import {
   ensureMemoryEngineTables,
@@ -132,15 +133,20 @@ test("production runtime assembly no longer exposes the combined Engine-plus-Cor
 });
 
 test("normal production entrypoints cannot reach direct writable Core maintenance modules", () => {
-  const normalRuntimeSource = [
-    source("index.js"),
-    source("lib/runtime/db-runtime.js"),
-    source("lib/services/memory-engine-cli-service.js"),
-    source("lib/tools/memory-engine-actions.js"),
-  ].join("\n");
-
-  assert.doesNotMatch(normalRuntimeSource, /core-chunk-time-migration/);
-  assert.doesNotMatch(normalRuntimeSource, /stale-quarantined-chunk-cleanup/);
+  const entries = [
+    "index.js",
+    "lib/runtime/db-runtime.js",
+    "lib/services/memory-engine-cli-service.js",
+    "lib/tools/memory-engine-actions.js",
+  ];
+  const graph = inventory();
+  for (const entry of entries) {
+    const directSource = source(entry);
+    assert.doesNotMatch(directSource, /core-chunk-time-migration|stale-quarantined-chunk-cleanup/);
+    const dependencies = reachable(graph, entry);
+    assert.equal(dependencies.has("lib/db/core-chunk-time-migration.js"), false, entry);
+    assert.equal(dependencies.has("lib/quality/stale-quarantined-chunk-cleanup.js"), false, entry);
+  }
 
   assert.throws(
     () => applyCoreChunkTimeMigration({}),
@@ -153,10 +159,10 @@ test("normal production entrypoints cannot reach direct writable Core maintenanc
 });
 
 test("normal Core mutation remains delegated to explicit OpenClaw index sync after source write", () => {
-  const actions = source("lib/tools/memory-engine-actions.js");
-  const matches = actions.match(/syncIndexIfNeeded\("memory_engine\.add"\)/g) || [];
+  const binding = source("lib/application/add/bind-source.js");
+  const matches = binding.match(/syncIndexIfNeeded\("memory_engine\.add"\)/g) || [];
   assert.equal(matches.length, 1);
-  assert.match(actions, /appendSmartAdd/);
+  assert.match(binding, /appendSmartAdd/);
 });
 
 test("Console memory reads merge isolated Core facts with Engine metadata", () => {

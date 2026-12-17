@@ -369,6 +369,7 @@ test("production wiring supplies the scope to AutoRecall and both search surface
   const dbRuntimeSource = readFileSync(new URL("../lib/runtime/db-runtime.js", import.meta.url), "utf8");
   const lifecycleSource = readFileSync(new URL("../lib/recall/auto-recall-hook-lifecycle.js", import.meta.url), "utf8");
   const actionsSource = readFileSync(new URL("../lib/tools/memory-engine-actions.js", import.meta.url), "utf8");
+  const searchSource = readFileSync(new URL("../lib/application/search-memory.js", import.meta.url), "utf8");
   assert.match(indexSource, /createMemoryEngineRuntimeAssembly/);
   assert.match(dbRuntimeSource, /createIsolatedHybridDbAccessScope/);
   assert.match(indexSource, /createHybridRuntimeContext\(\{[\s\S]*?dataAccess:\s*\{[\s\S]*?withHybridDbAccessScope/);
@@ -377,7 +378,9 @@ test("production wiring supplies the scope to AutoRecall and both search surface
   assert.match(indexSource, /createMemoryEngineExecute\(\{[\s\S]*?hybrid: hybridRuntimeContext/);
   assert.match(indexSource, /createMemoryEngineSearchExecute\(\{\s*hybrid: hybridRuntimeContext/);
   assert.match(actionsSource, /normalizeHybridRuntimeContext/);
-  assert.match(actionsSource, /buildHybridSearchRuntime\(/);
+  assert.match(actionsSource, /createSearchRunner\(hybridRuntime\)/);
+  assert.match(actionsSource, /createSearchRunner\(runtime\)/);
+  assert.match(searchSource, /buildHybridSearchRuntime\(\s*hybridRuntime,/);
 });
 
 test("AutoRecall persistence is explicitly gated on an executed Hybrid result", () => {

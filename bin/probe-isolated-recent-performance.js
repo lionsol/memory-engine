@@ -101,7 +101,7 @@ async function probeIsolatedRecentPerformance(argv = process.argv.slice(2), deps
   const options = parseArgs(argv);
   if (options.help) return { exitCode: 0, output: usage() };
 
-  const probe = deps.probe || await import("../lib/recall/hybrid/recent-performance-probe.js");
+  const probe = deps.probe || await import("../lib/benchmark/recent/recent-performance-probe.js");
   const report = await probe.runRecentPerformanceProbe({
     mode: options.mode,
     coreDbPath: options.coreDbPath,

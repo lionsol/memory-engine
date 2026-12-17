@@ -343,6 +343,29 @@ test("memory_engine_search returns a bounded whitelist projection", async () => 
   }
 });
 
+test("only the compatibility Search surface returns a legacy ID without an exact memory ID", async () => {
+  const sources = Array.from({ length: 17 }, (_, index) => `source-${index}`);
+  const runtime = createBaseRuntime({
+    hybridSearch: async () => ({
+      results: [{
+        id: "legacy-event-id",
+        path: "memory/example.md",
+        text: "ordinary note",
+        sources,
+        derived_memory: { archive_id: "unverified" },
+      }],
+    }),
+  });
+  const executeAction = createMemoryEngineExecute(runtime);
+  const executeSearch = createMemoryEngineSearchExecute(runtime);
+  const expected = { path: "memory/example.md", text: "ordinary note", sources: sources.slice(0, 16) };
+
+  assert.deepEqual(await executeSearch("exact-id", { query: "note" }), { results: [expected] });
+  assert.deepEqual(await executeAction("legacy-id", { action: "search", text: "note" }), {
+    results: [{ id: "legacy-event-id", ...expected }],
+  });
+});
+
 test("manual memory_engine_search is not filtered by autoRecall hard deny policy", async () => {
   const runtime = createBaseRuntime({
     hybridSearch: async () => ({

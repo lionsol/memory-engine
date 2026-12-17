@@ -122,7 +122,7 @@ test("current repository smoke finds the known production paths", async () => {
     "lib/recall/hybrid/channels/recent.js",
     "lib/recall/hybrid/channels/kg.js",
     "lib/recall/hybrid/db-access.js",
-    "lib/recall/hybrid-search.js",
+    "lib/recall/hybrid/collect-candidates.js",
   ]) assert.equal(paths.has(expected), true, `missing ${expected}`);
   assert.ok(report.legacy_query_definitions > 0);
   assert.ok(report.legacy_db_entrypoints > 0);

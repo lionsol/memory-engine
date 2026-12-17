@@ -9,7 +9,7 @@ import {
   buildRecentPerformancePublicReport,
   validateRecentPerformancePublicReport,
   writeRecentPerformanceReport,
-} from "../lib/recall/hybrid/recent-performance-probe.js";
+} from "../lib/benchmark/recent/recent-performance-probe.js";
 
 const SECRETS = {
   id: "SECRET-RAW-ID-DO-NOT-LEAK-001",

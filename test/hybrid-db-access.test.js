@@ -251,10 +251,12 @@ test("malformed isolated scopes fail at the scope callback boundary", async () =
 
 test("production Hybrid source exposes only the isolated reader contract", () => {
   const dbAccessSource = readFileSync(new URL("../lib/recall/hybrid/db-access.js", import.meta.url), "utf8");
-  const hybridSearchSource = readFileSync(new URL("../lib/recall/hybrid-search.js", import.meta.url), "utf8");
+  const pipelineSource = readFileSync(new URL("../lib/recall/hybrid/pipeline.js", import.meta.url), "utf8");
+  const candidateSource = readFileSync(new URL("../lib/recall/hybrid/collect-candidates.js", import.meta.url), "utf8");
   const channelRuntimeSource = readFileSync(new URL("../lib/recall/hybrid/channel-runtime.js", import.meta.url), "utf8");
   assert.doesNotMatch(dbAccessSource, /legacyAccess/);
-  assert.doesNotMatch(hybridSearchSource, /withLegacyDb/);
+  assert.doesNotMatch(pipelineSource, /withLegacyDb/);
+  assert.doesNotMatch(candidateSource, /withLegacyDb/);
   assert.doesNotMatch(channelRuntimeSource, /withDb/);
   assert.doesNotMatch(channelRuntimeSource, /legacyFallbackAllowed:\s*true/);
 });

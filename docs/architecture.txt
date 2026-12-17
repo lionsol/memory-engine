@@ -1,3 +1,5 @@
+历史架构草图。当前源码结构和验收记录见 docs/phase3g-architecture-closure.md。
+
 1.architecture
 OpenClaw
     │

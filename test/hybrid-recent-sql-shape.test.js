@@ -17,7 +17,7 @@ const accessSource = readFileSync(
   "utf8",
 );
 const hybridSearchSource = readFileSync(
-  new URL("../lib/recall/hybrid-search.js", import.meta.url),
+  new URL("../lib/recall/hybrid/collect-candidates.js", import.meta.url),
   "utf8",
 );
 
