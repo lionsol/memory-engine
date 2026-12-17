@@ -425,3 +425,49 @@ test("dedicated and legacy search surfaces share real R3 bounded serving semanti
     rmSync(fixture.root, { recursive: true, force: true });
   }
 });
+
+test("adaptive explicit search uses canonical texts, skips small pools and falls back locally", async () => {
+  const fixture = createHybridFixture();
+  const submitted = [];
+  try {
+    async function search(strategy, fail = false) {
+      const runtime = createBaseRuntime({
+        explicitSearchStrategy: strategy,
+        withHybridDbAccessScope: createIsolatedHybridDbAccessScope(fixture),
+        apiConfig: { memory: { autoRecallLexicalConfidenceThreshold: 1 } },
+        generateEmbedding: async () => [1, 2, 3],
+        getLancedbTable: () => ({
+          search: () => ({
+            limit: () => ({
+              execute: async () => fixture.entries.map(e => ({ ...e, _distance: 1 - e.similarity })),
+            }),
+          }),
+        }),
+        explicitSearchRerankPolicy: trustedPolicy({
+          adapter: async (_, texts) => {
+            submitted.push(texts);
+            if (fail) throw new Error("offline");
+            return {
+              scores: texts.map((text, index) => ({ index, score: text.includes("explicit-outside") ? 1 : 0 })),
+              identity: { provider: "fake", model: "action-r3", revision: null },
+            };
+          },
+        }),
+      });
+      const result = await createMemoryEngineSearchExecute(runtime)("adaptive", {
+        query: "preview", top_k: 3, explicitSearchStrategy: "accurate",
+      });
+      return result.results.map(x => x.memory_id);
+    }
+    const fast = await search("fast");
+    assert.equal(fast.length, 3);
+    assert.deepEqual(await search("balanced"), fast);
+    assert.equal(submitted.length, 0);
+    assert.equal((await search("accurate"))[0], "explicit-outside");
+    assert.deepEqual(await search("accurate", true), fast);
+    assert.equal(submitted.length, 2);
+    for (const batch of submitted) assert.deepEqual(batch, fast.map(id => fixture.canonicalTexts.get(id)));
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
+});

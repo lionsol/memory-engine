@@ -185,6 +185,7 @@ export default definePluginEntry({
         recentFailClosedMode,
         recentFailClosedCanary,
         hybridRetrieval: effectiveRuntimeConfig.hybridRetrieval,
+        explicitSearchStrategy: effectiveRuntimeConfig.valid ? effectiveRuntimeConfig.explicitSearchStrategy : undefined,
         explicitSearchRerankPolicy,
         recallHintRuntimeCanary: effectiveRuntimeConfig.recallHintRuntimeCanary,
         recallHintProvider: recallHintRuntimeProviderPolicy?.provider ?? null,

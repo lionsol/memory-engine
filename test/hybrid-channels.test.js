@@ -216,7 +216,7 @@ test("FTS isolated mode uses Core JSON archived filtering and never legacy SQL",
   await collectFtsCandidates(ctx);
   assert.equal(coreSql.includes("chunks_fts"), true);
   assert.equal(coreSql.includes("json_each"), true);
-  assert.equal(coreSql.includes("NOT EXISTS"), true);
+  assert.equal(coreSql.includes("c.id NOT IN"), true);
   assert.equal(coreSql.includes("memory_confidence"), false);
   assert.equal(coreSql.includes("ATTACH"), false);
   assert.equal(coreSql.includes("TEMP"), false);
