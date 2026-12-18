@@ -5,23 +5,19 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs
 import { tmpdir } from "os";
 import { resolve } from "path";
 import { pathToFileURL } from "url";
-import { detectOpenClawRuntime } from "./helpers/openclaw-runtime.js";
 import { buildSmartAddFingerprint } from "../smart-add-fingerprint.js";
-import { runMemoryIndexSync, runMemoryIndexSyncCli } from "../session-checkpoint.js";
-
-const OPENCLAW_RUNTIME = await detectOpenClawRuntime();
-let appendSmartAdd = null;
-let readSmartAddFingerprints = null;
-if (OPENCLAW_RUNTIME.available) {
-  ({ appendSmartAdd, readSmartAddFingerprints } = await import("../session-checkpoint.js"));
-}
-const SKIP_IF_NO_OPENCLAW = OPENCLAW_RUNTIME.available ? false : OPENCLAW_RUNTIME.reason;
+import {
+  appendSmartAdd,
+  readSmartAddFingerprints,
+  runMemoryIndexSync,
+  runMemoryIndexSyncCli,
+} from "../session-checkpoint.js";
 
 function makeTmpDir() {
   return mkdtempSync(resolve(tmpdir(), "memory-engine-smart-add-"));
 }
 
-test("readSmartAddFingerprints reads fingerprint comments", { skip: SKIP_IF_NO_OPENCLAW }, () => {
+test("readSmartAddFingerprints reads fingerprint comments", () => {
   const dir = makeTmpDir();
   const filePath = resolve(dir, "2026-05-26.md");
   writeFileSync(filePath, [
@@ -40,7 +36,7 @@ test("readSmartAddFingerprints reads fingerprint comments", { skip: SKIP_IF_NO_O
   assert.equal(fingerprints.has("abcdef1234567890"), true);
 });
 
-test("appendSmartAdd dedupes by fingerprint before writing", { skip: SKIP_IF_NO_OPENCLAW }, async () => {
+test("appendSmartAdd dedupes by fingerprint before writing", async () => {
   const dir = makeTmpDir();
   const filePath = resolve(dir, "2026-05-26.md");
   const payload = {
@@ -132,7 +128,7 @@ test("agent and checkpoint smart-add writers share the same file lock boundary",
   assert.match(checkpointSource, /withSmartAddFileLock\(filePath/);
 });
 
-test("appendSmartAdd keeps legacy text fallback dedupe when no fingerprint exists", { skip: SKIP_IF_NO_OPENCLAW }, async () => {
+test("appendSmartAdd reconstructs a fingerprint from a structured legacy entry", async () => {
   const dir = makeTmpDir();
   const filePath = resolve(dir, "2026-05-26.md");
   writeFileSync(filePath, [
@@ -157,12 +153,32 @@ test("appendSmartAdd keeps legacy text fallback dedupe when no fingerprint exist
   });
 
   assert.equal(result.appended, false);
-  assert.equal(result.reason, "legacy-text");
+  assert.equal(result.reason, "fingerprint");
+  assert.equal(readSmartAddFingerprints(filePath).has(
+    buildSmartAddFingerprint("legacy body text", "raw_log", false),
+  ), true);
   const content = readFileSync(filePath, "utf8");
   assert.equal((content.match(/## /g) || []).length, 1);
 });
 
-test("appendSmartAdd prefers injected async syncRunner over CLI fallback", { skip: SKIP_IF_NO_OPENCLAW }, async () => {
+test("appendSmartAdd keeps legacy text fallback for unstructured content", async (t) => {
+  const dir = makeTmpDir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const filePath = resolve(dir, "2026-05-26.md");
+  const text = "legacy body text";
+  const original = text + "\n";
+  writeFileSync(filePath, original);
+  assert.equal(readSmartAddFingerprints(filePath).size, 0);
+  const result = await appendSmartAdd({
+    fileDir: dir, filePath, entryId: "legacy_retry", category: "raw_log",
+    isProtected: false, text, syncCli: false,
+  });
+  assert.equal(result.appended, false);
+  assert.equal(result.reason, "legacy-text");
+  assert.equal(readFileSync(filePath, "utf8"), original);
+});
+
+test("appendSmartAdd prefers injected async syncRunner over CLI fallback", async () => {
   const dir = makeTmpDir();
   const filePath = resolve(dir, "2026-05-26.md");
   let syncRunnerCalls = 0;
