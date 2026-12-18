@@ -41,3 +41,23 @@ test("available=false consumes prepare claim and never publishes final", async (
     assert.equal(JSON.parse(readFileSync(claimPath(fixture.plan.persistent_parent, fixture.plan.run_id), "utf8")).outcome, "FAILED");
   } finally { fixture.cleanup(); }
 });
+
+test("SQLite smoke rejects a late statement failure and closes the connection", async () => {
+  const root = moduleRoot();
+  let closed = false;
+  let count = 0;
+  class Database {
+    prepare() {
+      if (++count === 5000) throw new Error("statement cleanup failed");
+      return { get: () => ({ version: "synthetic" }) };
+    }
+    close() { closed = true; }
+  }
+  try {
+    await assert.rejects(runSmoke({ mode: "sqlite", root, requireModule: () => Database }),
+      /statement cleanup failed/);
+    assert.equal(closed, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

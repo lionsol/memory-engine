@@ -16,6 +16,8 @@
   "scripts": {
     "check": "node bin/static-check.js",
     "check:native": "node bin/check-native-runtime.js",
+    "rebuild:sqlite:node24": "node-gyp rebuild --release --directory=node_modules/better-sqlite3 --target=24.8.0",
+    "check:release": "node bin/check-release-runtime.js",
     "test": "node --test",
     "test:integrity": "node bin/test-integrity-check.js",
     "review": "node bin/review-gate.js",
