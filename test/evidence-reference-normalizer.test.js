@@ -101,6 +101,35 @@ test("unresolvable spellings stay rejected and are recorded as unmapped", () => 
   rejects(normalized, input);
 });
 
+test("canonical unknown IDs are diagnosed without changing format-only behavior", () => {
+  const input = fixtureInput();
+  const row = { topic: "a", text: "b", evidence: ["s0.t0.p0", "s0.t0.p9"], corrects: ["s1.t2.p9"] };
+  const summary = wire(input, [row]);
+  const { summary: normalized, audit } = normalizeSummaryReferences(input, summary);
+  assert.equal(normalized, summary);
+  assert.equal(audit.applied, false);
+  assert.deepEqual(audit.unmapped, []);
+  assert.deepEqual(audit.unknown_references, [
+    { item: 0, field: "evidence", id: "s0.t0.p9" },
+    { item: 0, field: "corrects", id: "s1.t2.p9" },
+  ]);
+  assert.deepEqual(audit.removed_evidence, []);
+  rejects(normalized, input);
+});
+
+test("opt-in pruning preserves the entire row and leaves the original reply untouched", () => {
+  const input = fixtureInput();
+  const original = wire(input, [{ topic: "a", text: "b", evidence: ["s0.t0.p0", "s0.t0.p9"], corrects: [] }]);
+  const { summary, audit } = normalizeSummaryReferences(input, original, { pruneUnknownEvidence: true });
+  assert.deepEqual(summary.items[0], { ...original.items[0], evidence: ["s0.t0.p0"] });
+  assert.deepEqual(original.items[0].evidence, ["s0.t0.p0", "s0.t0.p9"]);
+  assert.deepEqual(audit.removed_evidence, [
+    { item: 0, id: "s0.t0.p9", reason: "unknown_canonical_id_with_same_turn_support" },
+  ]);
+  assert.notEqual(audit.raw_summary_sha256, audit.normalized_summary_sha256);
+  accepts(summary, input);
+});
+
 test("corrects lists get the same format mapping", () => {
   const input = fixtureInput();
   const summary = wire(input, [{ topic: "a", text: "b", evidence: ["s0.t0.p1"],
