@@ -5,7 +5,9 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const legacyScriptPath = resolve(repoRoot, "..", "..", "scripts", "session-checkpoint.js");
+const template = resolve(repoRoot, "templates/workspace/scripts/session-checkpoint.js");
+const workspace = resolve(repoRoot, "..", "..");
+const workspaceScript = resolve(workspace, "scripts/session-checkpoint.js");
 
 const FORBIDDEN_LEGACY_PATTERNS = [
   "WHERE mc.category = 'raw_log'",
@@ -18,7 +20,7 @@ const FORBIDDEN_LEGACY_PATTERNS = [
   "readYesterdayRawLogs",
 ];
 
-test("legacy workspace session-checkpoint script is a thin shim to plugin canonical entrypoint", () => {
+function assertThinShim(legacyScriptPath) {
   assert.equal(existsSync(legacyScriptPath), true, `missing legacy checkpoint script: ${legacyScriptPath}`);
   const source = readFileSync(legacyScriptPath, "utf8");
 
@@ -35,4 +37,10 @@ test("legacy workspace session-checkpoint script is a thin shim to plugin canoni
       `legacy checkpoint shim must not contain implementation detail: ${pattern}`,
     );
   }
+}
+
+test("legacy workspace session-checkpoint script is a thin shim to plugin canonical entrypoint", () => {
+  assertThinShim(template);
+  // An actual workspace checkout must also validate the installed shim.
+  if (repoRoot === resolve(workspace, "plugins/memory-engine")) assertThinShim(workspaceScript);
 });

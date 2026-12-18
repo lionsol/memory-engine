@@ -250,7 +250,13 @@ test("parseArgs rejects conflicting output flags", () => {
   assert.throws(() => parseArgs(["--json", "--markdown"]), /choose exactly one output format/);
 });
 
-test("resolveAuditSince defaults to latest local 03:00 boundary", () => {
+test("resolveAuditSince defaults to latest local 03:00 boundary", (t) => {
+  const previous = process.env.TZ;
+  t.after(() => {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  });
+  process.env.TZ = "Asia/Shanghai";
   const resolved = resolveAuditSince(null, {
     now: new Date("2026-06-29T04:15:00+08:00"),
   });
@@ -258,7 +264,13 @@ test("resolveAuditSince defaults to latest local 03:00 boundary", () => {
   assert.equal(resolved.iso, "2026-06-28T19:00:00.000Z");
 });
 
-test("audit passes without new dreaming files and keeps historical non-lifecycle injection as warning", async () => {
+test("audit passes without new dreaming files and keeps historical non-lifecycle injection as warning", async (t) => {
+  const previous = process.env.TZ;
+  t.after(() => {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  });
+  process.env.TZ = "Asia/Shanghai";
   const fixture = createFixture();
   await withFixtureEnv(fixture, async () => {
     const report = await runMemoryProcessBoundaryAudit({

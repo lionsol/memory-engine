@@ -13,7 +13,13 @@ test("addDaysLocal handles month rollover in local time", () => {
   assert.equal(localDateKey(next), "2026-02-01");
 });
 
-test("localDateKey does not rely on UTC date part", () => {
+test("localDateKey does not rely on UTC date part", (t) => {
+  const previous = process.env.TZ;
+  t.after(() => {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  });
+  process.env.TZ = "Asia/Shanghai";
   const d = new Date(2026, 4, 2, 0, 30, 0);
   const utcKey = [
     d.getUTCFullYear(),

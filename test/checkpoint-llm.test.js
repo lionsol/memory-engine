@@ -8,6 +8,15 @@ const require = createRequire(import.meta.url);
 const checkpointConfig = require("../lib/checkpoint/config.js");
 const checkpointLlm = require("../lib/checkpoint/llm.js");
 
+const { PROTOCOL, buildFactInput } = require("../lib/checkpoint/ordinary-summary-facts");
+const targetDate = "2026-06-16";
+function input(text = "body") {
+  return buildFactInput([{ text, role: "user" }], targetDate);
+}
+function selection(id = "u0") {
+  return JSON.stringify({ protocol: PROTOCOL, target_date: targetDate, selected: [[id]] });
+}
+
 function withPatched(obj, key, value, fn) {
   const prev = obj[key];
   obj[key] = value;
@@ -150,21 +159,21 @@ test("llmNightlyExtract prompt tells model to prefer later verified status", asy
     await withPatched(checkpointConfig, "getDSKey", () => "ds-key", async () => {
       await withPatched(checkpointConfig, "getDSBaseUrl", () => "https://ds.example", async () => {
         await withPatched(https, "request", createRequestStub(({ callback, req }) => {
-          observedPrompt = JSON.parse(req.body).messages.at(-1).content;
+          observedPrompt = JSON.parse(req.body).messages[0].content;
           emitJsonResponse(callback, {
-            choices: [{ message: { content: "{\"episode_summary\":\"ok\",\"smart_memories\":[],\"configs\":[]}" } }],
+            choices: [{ message: { content: selection("u0_1") } }],
           });
         }), async () => {
-          const result = await checkpointLlm.llmNightlyExtract("09:00 需修复\n10:00 已修复并验证");
-          assert.equal(result.episode_summary, "ok");
+          const result = await checkpointLlm.llmNightlyExtract(input("09:00 需修复\n10:00 已修复并验证"));
+          assert.deepEqual(result.facts.map(fact => fact.quote), ["10:00 已修复并验证"]);
         });
       });
     });
     });
   });
 
-  assert.match(observedPrompt, /以时间顺序中更晚的验证结果、测试结果或用户确认作为当前状态/);
-  assert.match(observedPrompt, /不要把较早的“待修复\/需修复”覆盖较晚的“已修复\/已验证”/);
+  assert.match(observedPrompt, /选择后续纠正及仍有效限制/);
+  assert.match(observedPrompt, /较晚本身不证明纠正/);
 });
 
 test("llmNightlyExtract keeps default deepseek then siliconflow order", async () => {
@@ -191,11 +200,11 @@ test("llmNightlyExtract keeps default deepseek then siliconflow order", async ()
                 return;
               }
               emitJsonResponse(callback, {
-                choices: [{ message: { content: "{\"episode_summary\":\"ok\",\"smart_memories\":[],\"configs\":[]}" } }],
+                choices: [{ message: { content: selection() } }],
               });
             }), async () => {
-              const result = await checkpointLlm.llmNightlyExtract("body");
-              assert.equal(result.episode_summary, "ok");
+              const result = await checkpointLlm.llmNightlyExtract(input());
+              assert.deepEqual(result.facts.map(fact => fact.quote), ["body"]);
             });
           });
         });
@@ -228,11 +237,11 @@ test("llmNightlyExtract does not call fallback when primary succeeds", async () 
         await withPatched(https, "request", createRequestStub(({ url, callback }) => {
           calls.push(String(url));
           emitJsonResponse(callback, {
-            choices: [{ message: { content: "{\"episode_summary\":\"ok\",\"smart_memories\":[],\"configs\":[]}" } }],
+            choices: [{ message: { content: selection() } }],
           });
         }), async () => {
-          const result = await checkpointLlm.llmNightlyExtract("body");
-          assert.equal(result.episode_summary, "ok");
+          const result = await checkpointLlm.llmNightlyExtract(input());
+          assert.deepEqual(result.facts.map(fact => fact.quote), ["body"]);
         });
       });
     });
@@ -263,7 +272,7 @@ test("llmNightlyExtract returns timeout payload when fallback is none", async ()
             calls.push(String(url));
             emitJsonResponse(callback, { error: { message: "ds failed" } });
           }), async () => {
-            const result = await checkpointLlm.llmNightlyExtract("body");
+            const result = await checkpointLlm.llmNightlyExtract(input());
             assert.deepEqual(result, {
               smart_memories: [],
               episode_summary: "",
@@ -302,7 +311,7 @@ test("llmNightlyExtract only attempts once when primary and fallback are the sam
             calls.push(String(url));
             emitJsonResponse(callback, { error: { message: "ds failed" } });
           }), async () => {
-            const result = await checkpointLlm.llmNightlyExtract("body");
+            const result = await checkpointLlm.llmNightlyExtract(input());
             assert.equal(result.error, "llm超时");
           });
         });
@@ -338,7 +347,7 @@ test("llmNightlyExtract returns timeout payload when fallback also fails", async
               }
               emitJsonResponse(callback, { error: { message: "sf failed" } });
             }), async () => {
-              const result = await checkpointLlm.llmNightlyExtract("body");
+              const result = await checkpointLlm.llmNightlyExtract(input());
               assert.deepEqual(result, {
                 smart_memories: [],
                 episode_summary: "",
@@ -354,7 +363,7 @@ test("llmNightlyExtract returns timeout payload when fallback also fails", async
   });
 });
 
-test("llmNightlyExtract keeps empty payload when response contains no JSON", async () => {
+test("llmNightlyExtract rejects non-JSON without logging provider content", async () => {
   const { entries, logger } = createLogger();
   await withPatchedConsole(logger, async () => {
     await withPatched(checkpointConfig, "resolveCheckpointProviders", () => ({
@@ -373,11 +382,8 @@ test("llmNightlyExtract keeps empty payload when response contains no JSON", asy
           await withPatched(https, "request", createRequestStub(({ callback }) => {
             emitJsonResponse(callback, { choices: [{ message: { content: "plain text only with sensitive-looking content" } }] });
           }), async () => {
-            const result = await checkpointLlm.llmNightlyExtract("body");
-            assert.deepEqual(result, {
-              smart_memories: [],
-              episode_summary: "",
-              configs: [],
+            await assert.rejects(checkpointLlm.llmNightlyExtract(input()), {
+              code: "summary_response_json",
             });
           });
         });
@@ -386,10 +392,9 @@ test("llmNightlyExtract keeps empty payload when response contains no JSON", asy
     });
   });
 
-  const warnEntry = entries.find((entry) => entry.message.includes("LLM response did not contain JSON responseChars="));
-  assert.ok(warnEntry);
-  assert.doesNotMatch(warnEntry.message, /plain text only/);
-  assert.doesNotMatch(warnEntry.message, /sensitive-looking content/);
+  for (const { message } of entries) {
+    assert.doesNotMatch(message, /plain text only|sensitive-looking content/);
+  }
 });
 
 test("llmNightlyExtract logs attempt failed and succeeded entries with provider and duration", async () => {
@@ -416,11 +421,11 @@ test("llmNightlyExtract logs attempt failed and succeeded entries with provider 
                   return;
                 }
                 emitJsonResponse(callback, {
-                  choices: [{ message: { content: "{\"episode_summary\":\"ok\",\"smart_memories\":[],\"configs\":[]}" } }],
+                  choices: [{ message: { content: selection() } }],
                 });
               }), async () => {
-                const result = await checkpointLlm.llmNightlyExtract("body");
-                assert.equal(result.episode_summary, "ok");
+                const result = await checkpointLlm.llmNightlyExtract(input());
+                assert.deepEqual(result.facts.map(fact => fact.quote), ["body"]);
               });
             });
           });
@@ -460,11 +465,11 @@ test("llmNightlyExtract uses default request budget values", async () => {
             observedBody = JSON.parse(req.body);
             observedTimeoutMs = req.timeoutMs;
             emitJsonResponse(callback, {
-              choices: [{ message: { content: "{\"episode_summary\":\"ok\",\"smart_memories\":[],\"configs\":[]}" } }],
+              choices: [{ message: { content: selection() } }],
             });
           }), async () => {
-            const result = await checkpointLlm.llmNightlyExtract("body");
-            assert.equal(result.episode_summary, "ok");
+            const result = await checkpointLlm.llmNightlyExtract(input());
+            assert.deepEqual(result.facts.map(fact => fact.quote), ["body"]);
           });
         });
       });
@@ -497,11 +502,11 @@ test("llmNightlyExtract uses overridden request budget values", async () => {
               observedBody = JSON.parse(req.body);
               observedTimeoutMs = req.timeoutMs;
               emitJsonResponse(callback, {
-                choices: [{ message: { content: "{\"episode_summary\":\"ok\",\"smart_memories\":[],\"configs\":[]}" } }],
+                choices: [{ message: { content: selection() } }],
               });
             }), async () => {
-              const result = await checkpointLlm.llmNightlyExtract("body");
-              assert.equal(result.episode_summary, "ok");
+              const result = await checkpointLlm.llmNightlyExtract(input());
+              assert.deepEqual(result.facts.map(fact => fact.quote), ["body"]);
             });
           });
         });
@@ -514,36 +519,16 @@ test("llmNightlyExtract uses overridden request budget values", async () => {
   assert.ok(entries.some((entry) => entry.message.includes("maxTokens=2048 timeoutMs=90000")));
 });
 
-test("llmNightlyExtract trims input to configured maxInputChars", async () => {
-  let observedPrompt = "";
-  const longInput = "x".repeat(50000);
-  await withPatched(checkpointConfig, "resolveCheckpointProviders", () => ({
-    primaryProvider: "deepseek",
-    fallbackProvider: "siliconflow",
-    warnings: [],
+test("llmNightlyExtract rejects over-budget evidence before any request", async () => {
+  let calls = 0;
+  await withPatched(checkpointConfig, "resolveCheckpointLlmRequestConfig", () => ({
+    maxInputChars: 30000, maxTokens: 4096, timeoutMs: 120000, warnings: [],
   }), async () => {
-    await withPatched(checkpointConfig, "resolveCheckpointLlmRequestConfig", () => ({
-      maxInputChars: 30000,
-      maxTokens: 4096,
-      timeoutMs: 120000,
-      warnings: [],
-    }), async () => {
-      await withPatched(checkpointConfig, "getDSKey", () => "ds-key", async () => {
-        await withPatched(checkpointConfig, "getDSBaseUrl", () => "https://ds.example", async () => {
-          await withPatched(https, "request", createRequestStub(({ callback, req }) => {
-            observedPrompt = JSON.parse(req.body).messages[0].content;
-            emitJsonResponse(callback, {
-              choices: [{ message: { content: "{\"episode_summary\":\"ok\",\"smart_memories\":[],\"configs\":[]}" } }],
-            });
-          }), async () => {
-            const result = await checkpointLlm.llmNightlyExtract(longInput);
-            assert.equal(result.episode_summary, "ok");
-          });
-        });
+    await withPatched(https, "request", () => { calls++; throw new Error("unexpected request"); }, async () => {
+      await assert.rejects(checkpointLlm.llmNightlyExtract(input("x".repeat(50000))), {
+        code: "summary_catalog_input_budget",
       });
     });
   });
-
-  assert.ok(observedPrompt.endsWith("x".repeat(30000)));
-  assert.equal(observedPrompt.includes("x".repeat(30001)), false);
+  assert.equal(calls, 0);
 });

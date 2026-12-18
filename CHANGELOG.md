@@ -4,6 +4,11 @@
 
 以下按合并批次记录兼容性影响。包版本无法区分同版本的多次构建，核验时同时记录 Git 提交和运行包摘要。
 
+## 未发布 · 构建与回归
+
+- 增加 Node 24 原生绑定的[受控重建与发布检查](docs/deployment-guide.md)，恢复六份 Checkpoint CLI 输出 Schema，依赖版本与锁文件不变。
+- 更新摘要证据、授权与分批维护、索引状态、时区和工作区入口测试。运行策略和全局维护授权条件保持不变。
+
 ## 2026-12-17 · Phase 4G
 
 [PR #4](https://github.com/lionsol/memory-engine/pull/4) 合入 `c7020eb`，文件树与 `a2d92ae` 一致。
