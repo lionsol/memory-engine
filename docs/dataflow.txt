@@ -1,3 +1,5 @@
+历史流程草图。现行模块边界见 docs/architecture.md，检索流程见 docs/retrieval-pipeline.md。
+
 Recall Flow：
 User Query
     ↓

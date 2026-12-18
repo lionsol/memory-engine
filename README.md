@@ -11,6 +11,8 @@
 
 > 📚 **文档入口**：先阅读 [`docs/README.md`](docs/README.md)，了解当前架构边界、治理规则、文档权威层级和按任务阅读路径。
 
+[开发指南](docs/development-guide.md) · [架构与依赖](docs/architecture.md) · [测试](docs/testing-guide.md) · [变更记录](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md)
+
 ## 项目定位
 
 Memory Engine 是 OpenClaw `memory-core` 之上的**增强与治理层**，不是 memory slot 的替代实现。
@@ -99,6 +101,8 @@ graph TD
 
 ## 当前检索与召回管线
 
+显式 Top-3 默认沿用 Legacy，包括已有的重排提供商。Fast 可试用本地自适应融合。Balanced 和 Accurate 可在启用提供商后使用远程重排，可能发送查询及候选正文。AutoRecall 不继承这些策略覆盖。参阅[检索流程](docs/retrieval-pipeline.md)、[配置与回退](docs/configuration.md)和[质量与时延基线](docs/performance-baseline.md)。
+
 `hybridSearch` 当前是多阶段、可配置的检索管线，而不是 README 中固定的一条数学公式：
 
 1. **查询归一化**：剥离 prompt metadata，生成 FTS 查询、fallback 查询、token 和精确片段信号。
@@ -169,12 +173,13 @@ Console 和质量工具属于治理界面，不是绕过 action/service、DB gua
 
 ## 本地开发与运行时同步
 
-安装依赖并执行静态检查与测试：
+在独立检出目录使用 Node 24，先按[测试指南](docs/testing-guide.md)隔离运行数据。
 
 ```bash
-npm install
+npm ci
+npm run check:native
 npm run check
-npm test
+npm run test:integrity
 ```
 
 启动 Console：
@@ -189,11 +194,7 @@ npm run console
 node bin/memory-engine-cli.js --help
 ```
 
-将当前源码重新安装到 OpenClaw 运行时：
-
-```bash
-openclaw plugins install . --force
-```
+发布前按[部署检查表](docs/deployment-guide.md)构建并核验独立候选，确认备份、回滚与操作授权。禁止直接从开发工作树覆盖运行副本。
 
 安装后应按改动范围执行 targeted tests、runtime smoke 和 debug metadata 检查。完整步骤见 [`docs/runtime-sync.md`](docs/runtime-sync.md) 与 [`docs/smoke-tests/README.md`](docs/smoke-tests/README.md)。
 

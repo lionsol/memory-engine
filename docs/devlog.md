@@ -1,3 +1,10 @@
+## 2026-12-17
+
+### Phase 3G and Phase 4G integration
+
+- [PR #3](https://github.com/lionsol/memory-engine/pull/3) integrated separate production and offline search entry points, application services and action results. [Architecture closeout](phase3g-architecture-closure.md) records zero static dependency exceptions.
+- [PR #4](https://github.com/lionsol/memory-engine/pull/4) integrated opt-in Top-3 strategies and SQLite candidate-read changes. The default replay matched across 2,391 queries. [4G validation](performance-baseline.md) retained 44 failures and 14 skips with no new failures or skips in the paired comparison.
+
 ## 2026-12-07
 
 ### Checkpoint and Lance Repair closeout

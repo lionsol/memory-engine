@@ -8,6 +8,12 @@
 >
 > It describes current product/source decisions only and does not pin its own containing Git commit. Use `git rev-parse HEAD` for exact repository authority.
 
+## Source architecture and explicit retrieval
+
+- The [module boundaries](architecture.md) separate tool adaptation, application orchestration and storage access. Production and offline search share candidate collection and fusion through separate entry points.
+- Explicit search defaults to Legacy, including any previously configured reranker. Fast, Balanced and Accurate are opt-in strategies for eligible Top-3 searches. AutoRecall does not inherit these overrides. See the [configuration guide](configuration.md) and [strategy contract](explicit-search-strategy.md).
+- The [retrieval baseline](performance-baseline.md) documents offline comparisons, a bounded provider sample and known regression failures. These results establish neither production latency nor independent holdout quality.
+
 ## Latest Recent I/O qualification — 2026-10-11
 
 - `current_fact`: bounded isolated Recent I/O and its operator-created covering index are **`PASS_WITH_FINDINGS / DEPLOYMENT CLOSED`** on the qualified host. The bounded shared query was introduced at `65bb8cff792d942ce3afb89d049cd2aee2b5c221`; index activation was bound to the card-only commit `9a534ca201aca2a0709b8a025a1ec072fe5a1626` and [the single-execution card](smoke-tests/autorecall-recent-index-only-activation-stage-card-20261011.md). Activation used one stop, one CREATE, one recovery/start, two health probes, one status check and zero installs/DROPs. Core canonical content, schema identity and user_version were unchanged; the sole schema delta was `idx_memory_index_chunks_recent_cover ON memory_index_chunks(updated_at DESC, id ASC, path)`. The actual shared Recent SQL used covering-index selection and primary-key SEARCH for text projection. The active artifact remained EXACT; Gateway/RPC/config acceptance passed. The first health probe failed transiently and the second passed; earlier stopped runs retain their original failure classifications and consumed counts, not additional successful activations.
