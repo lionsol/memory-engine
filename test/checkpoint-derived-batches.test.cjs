@@ -109,6 +109,115 @@ test("budget echoes preserve the checkpoint schema and server-side output limit"
   });
 });
 
+test("checkpoint repairs redundant unknown evidence and budget echoes without dropping any item", async () => {
+  await fixture(async ({ directory, run }) => {
+    const logs = logsFor(["第一段\n\n第二段", ...Array.from({ length: 7 }, (_, index) => "事项" + index)]);
+    let original;
+    const result = await run(logs, async request => {
+      const response = reply(request, { many: true });
+      response.summary.items = response.summary.items.slice(0, 8);
+      response.summary.items[2].evidence = ["s0.t0.0", "s0.t0.p1", "s0.t0.p2", "s0.t0.p8"];
+      response.summary.summary_max_chars = 50000;
+      original = structuredClone(response);
+      return response;
+    });
+    assert.equal(result.status, "valid_summary");
+    const stored = archive.loadArchive(directory, result.archive_id).payload;
+    assert.equal(stored.summary.items.length, 8);
+    assert.deepEqual(stored.summary.items[2].evidence, ["s0.t0.p0", "s0.t0.p1"]);
+    assert.deepEqual(stored.summary.items.map(row => row.text), original.summary.items.map(row => row.text));
+    const entry = stored.batches.entries[0];
+    assert.deepEqual(entry.raw_reply, original);
+    assert.deepEqual(entry.reference_normalization.unknown_references.map(row => row.id), ["s0.t0.p2", "s0.t0.p8"]);
+    assert.deepEqual(entry.reference_normalization.removed_evidence.map(row => row.id), ["s0.t0.p2", "s0.t0.p8"]);
+    assert.deepEqual(entry.ignored_summary_budget_fields, ["summary_max_chars"]);
+  });
+});
+
+test("checkpoint reuses a reference-rejected reply and preserves its original attempt", async () => {
+  await fixture(async ({ directory, episode, run }) => {
+    const logs = logsFor(["第一段\n\n第二段"]);
+    let savedReply;
+    const failed = await run(logs, async request => {
+      savedReply = reply(request);
+      savedReply.summary.items[0].evidence = ["s0.t0.0", "s0.t0.p1", "s0.t0.p2"];
+      throw Object.assign(new Error("comparison_reference"), { code: "comparison_reference" });
+    });
+    assert.equal(failed.reason, "comparison_reference");
+    const jobPath = path.join(path.dirname(directory), "checkpoint-summary-jobs", failed.batches.job_id + ".json");
+    const legacy = JSON.parse(fs.readFileSync(jobPath, "utf8"));
+    const normalized = structuredClone(savedReply);
+    normalized.summary.items[0].evidence[0] = "s0.t0.p0";
+    Object.assign(legacy.entries[0], { raw_reply: savedReply, reply: normalized });
+    legacy.entries[0].attempt_history[0].reply = normalized;
+    fs.writeFileSync(jobPath, JSON.stringify(legacy));
+    fs.writeFileSync(episode, "fallback marker");
+
+    let calls = 0;
+    const result = await run(logs, async () => { calls++; throw new Error("unexpected provider call"); });
+    assert.equal(result.status, "valid_summary");
+    assert.equal(result.batches.job_id, failed.batches.job_id);
+    assert.equal(result.batches.calls, 0);
+    assert.equal(result.batches.reused, 1);
+    assert.equal(calls, 0);
+    assert.equal(fs.readFileSync(result.publication.backup, "utf8"), "fallback marker");
+    const recovered = JSON.parse(fs.readFileSync(jobPath, "utf8")).entries[0];
+    assert.equal(recovered.recovered_from, "comparison_reference");
+    assert.deepEqual(recovered.raw_reply, savedReply);
+    assert.deepEqual(recovered.attempt_history, legacy.entries[0].attempt_history);
+    assert.deepEqual(recovered.reply.summary.items[0].evidence, ["s0.t0.p0", "s0.t0.p1"]);
+  });
+});
+
+test("reference recovery does not accept unsupported turns, invalid corrections or other gate failures", async () => {
+  const cases = [
+    ["all missing", ["s0.t0.p9"], [], null, "comparison_reference"],
+    ["different turn/source", ["s1.t0.p0", "s0.t0.p9"], [], null, "comparison_reference"],
+    ["only superseded support", ["s0.t0.p0", "s0.t0.p9"], ["s0.t0.p0"], null, "comparison_reference"],
+    ["unknown corrects", ["s0.t0.p0", "s0.t0.p9"], ["s0.t0.p9"], null, "comparison_reference"],
+    ["unmapped format", ["s0.t0.p0", "s0.t0p9"], [], null, "comparison_reference"],
+    ["wrong binding", ["s0.t0.p0", "s0.t0.p9"], [], { binding: "wrong" }, "comparison_binding"],
+    ["wrong date", ["s0.t0.p0", "s0.t0.p9"], [], { target_date: "2026-01-01" }, "comparison_binding"],
+    ["unknown field", ["s0.t0.p0", "s0.t0.p9"], [], { unexpected: true }, "comparison_schema"],
+  ];
+  for (const [label, evidence, corrects, extra, expected] of cases) {
+    await fixture(async ({ directory, episode, run }) => {
+      const result = await run(logsFor(["第一段", "另一来源"]), async request => {
+        const response = reply(request);
+        Object.assign(response.summary.items[0], { evidence, corrects });
+        Object.assign(response.summary, extra);
+        return response;
+      });
+      assert.equal(result.reason, expected, label);
+      assert.equal(fs.readFileSync(episode, "utf8"), "OLD", label);
+      const jobPath = path.join(path.dirname(directory), "checkpoint-summary-jobs", result.batches.job_id + ".json");
+      const failed = JSON.parse(fs.readFileSync(jobPath, "utf8")).entries[0];
+      assert.ok(failed.reference_normalization, label);
+      if (label === "all missing") assert.deepEqual(failed.reference_normalization.unknown_references,
+        [{ item: 0, field: "evidence", id: "s0.t0.p9" }]);
+    });
+  }
+});
+
+test("a nonrecoverable reference-rejected legacy reply still uses normal provider retry", async () => {
+  await fixture(async ({ run }) => {
+    const logs = logsFor(["有效证据"]);
+    let calls = 0;
+    const failed = await run(logs, async request => {
+      calls++;
+      const response = reply(request);
+      response.summary.items[0].evidence = ["s0.t0.p9"];
+      return response;
+    });
+    assert.equal(failed.reason, "comparison_reference");
+    const result = await run(logs, async request => { calls++; return reply(request); });
+    assert.equal(result.status, "valid_summary");
+    assert.equal(result.batches.calls, 1);
+    assert.equal(result.batches.reused, 0);
+    assert.equal(calls, 2);
+  });
+});
+
 test("raw snapshot is readable before the first request and survives all batch failures", async () => {
   await fixture(async ({ root, directory, episode, run }) => {
     const logs = logsFor(["甲".repeat(5000), "乙".repeat(5000), "丙".repeat(5000)]);
