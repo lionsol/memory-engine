@@ -217,7 +217,9 @@ async function runRepairWithLanceDb(fixture, lancedbExports, run = null) {
     configJsonPath: fixture.configJsonPath,
   }, async () => withPatchedRequireCache("@lancedb/lancedb", lancedbExports, async () => {
     if (run) return run();
-    return orphanRepair.repairOrphanVectors();
+    return orphanRepair.repairOrphanVectors({
+      authorization: "stable-memory-identity-global-maintenance",
+    });
   }));
 }
 
@@ -229,6 +231,13 @@ function readDatabaseList(dbPath) {
     db.close();
   }
 }
+
+test("global repair stays disabled without explicit authorization", async () => {
+  const result = await orphanRepair.repairOrphanVectors();
+  assert.equal(result.disabled_reason, "authorization_required");
+  assert.equal(result.repaired, 0);
+  assert.equal(result.complete, false);
+});
 
 test("LanceDB require/connect failure returns 0 and warns", async () => {
   const fixture = createFixture();
@@ -242,7 +251,8 @@ test("LanceDB require/connect failure returns 0 and warns", async () => {
         throw new Error("lancedb init failed");
       },
     });
-    assert.equal(repaired, 0);
+    assert.equal(repaired.completion_state, "failed");
+    assert.equal(repaired.repaired, 0);
   } finally {
     console.warn = prevWarn;
   }
@@ -259,18 +269,22 @@ test("orphan repair uses the shared runtime LanceDB directory", async () => {
       connectedPaths.push(dbPath);
       return {
         openTable: async () => ({
-          countRows: async () => 1001,
+          countRows: async () => 2,
+          search: () => ({ limit: () => ({ execute: async function* () {
+            yield [{ id: "chunk-1" }, { id: "chunk-2" }];
+          } }) }),
         }),
       };
     },
   });
 
-  assert.equal(repaired, 0);
+  assert.equal(repaired.completion_state, "complete");
+  assert.equal(repaired.repaired, 0);
   assert.deepEqual(connectedPaths, [fixture.lancedbDir]);
   assert.notEqual(fixture.lancedbDir, resolve(fixture.memoryDir, "lancedb"));
 });
 
-test("count > 1000 returns 0", async () => {
+test("a row count alone cannot establish bounded LanceDB coverage", async () => {
   const fixture = createFixture();
 
   const repaired = await runRepairWithLanceDb(fixture, {
@@ -281,7 +295,9 @@ test("count > 1000 returns 0", async () => {
     }),
   });
 
-  assert.equal(repaired, 0);
+  assert.equal(repaired.completion_state, "failed");
+  assert.match(repaired.error, /bounded enumeration/);
+  assert.equal(repaired.repaired, 0);
 });
 
 test("no orphan vectors returns 0 and does not call add", async () => {
@@ -306,7 +322,8 @@ test("no orphan vectors returns 0 and does not call add", async () => {
     }),
   });
 
-  assert.equal(repaired, 0);
+  assert.equal(repaired.completion_state, "complete");
+  assert.equal(repaired.repaired, 0);
   assert.equal(addCalls, 0);
 });
 
@@ -332,7 +349,8 @@ test("single orphan is repaired once with the matching core chunk text", async (
     }),
   }));
 
-  assert.equal(repaired, 1);
+  assert.equal(repaired.completion_state, "complete");
+  assert.equal(repaired.repaired, 1);
   assert.equal(addedRows.length, 1);
   assert.equal(addedRows[0].id, "chunk-2");
   assert.equal(addedRows[0].text, "body 2");
@@ -372,11 +390,12 @@ test("multiple orphan vectors are repaired in engine query order without duplica
     }),
   }));
 
-  assert.equal(repaired, 2);
+  assert.equal(repaired.completion_state, "complete");
+  assert.equal(repaired.repaired, 2);
   assert.deepEqual(addedIds, ["chunk-2", "chunk-3"]);
 });
 
-test("global orphan repair uses one canonical batch per ten ids and preserves exact projection text", async () => {
+test("global repair limits provider requests to ten, records backlog and preserves canonical text", async () => {
   const coreRows = [];
   const engineRows = [];
   for (let i = 0; i < 11; i += 1) {
@@ -405,6 +424,7 @@ test("global orphan repair uses one canonical batch per ten ids and preserves ex
         }),
       }),
     }, () => orphanRepair.repairOrphanVectors({
+      authorization: "stable-memory-identity-global-maintenance",
       getCanonicalMemoriesByIds: ids => {
         batchCalls.push(ids);
         return {
@@ -428,10 +448,12 @@ test("global orphan repair uses one canonical batch per ten ids and preserves ex
       now: () => 1780000000000,
     }));
 
-    assert.equal(repaired, 11);
-    assert.deepEqual(batchCalls.map(ids => ids.length), [10, 1]);
+    assert.equal(repaired.completion_state, "in_progress");
+    assert.equal(repaired.remaining_backlog, 1);
+    assert.equal(repaired.repaired, 10);
+    assert.deepEqual(batchCalls.map(ids => ids.length), [10]);
     assert.deepEqual(addedRows.map(row => row.id), [
-      ...Array.from({ length: 11 }, (_, index) => `global-${String(index).padStart(2, "0")}`),
+      ...Array.from({ length: 10 }, (_, index) => `global-${String(index).padStart(2, "0")}`),
     ]);
     assert.deepEqual(addedRows.map(row => row.text), embeddingInputs);
     assert.deepEqual(embeddingInputs, addedRows.map(row => `CANONICAL GLOBAL SOURCE ${row.id}`));
@@ -473,6 +495,7 @@ test("global canonical failure skips only the affected orphan", async () => {
         }),
       }),
     }, () => orphanRepair.repairOrphanVectors({
+      authorization: "stable-memory-identity-global-maintenance",
       getCanonicalMemoriesByIds: ids => ({
         ok: true,
         results: ids.map(id => id === "global-fail"
@@ -491,7 +514,9 @@ test("global canonical failure skips only the affected orphan", async () => {
       embedText: async () => [0.11, 0.22, 0.33],
     }));
 
-    assert.equal(repaired, 1);
+    assert.equal(repaired.completion_state, "partial_failure");
+    assert.equal(repaired.repair_failed, 1);
+    assert.equal(repaired.repaired, 1);
     assert.deepEqual(addedIds, ["global-ok"]);
     assert.equal(warnings.some(line => line.includes("canonical_lookup_core_not_found")), true);
   } finally {
@@ -527,7 +552,8 @@ test("archived engine rows are excluded from orphan detection", async () => {
     }),
   }));
 
-  assert.equal(repaired, 1);
+  assert.equal(repaired.completion_state, "complete");
+  assert.equal(repaired.repaired, 1);
   assert.deepEqual(addedIds, ["chunk-1"]);
 });
 
@@ -558,7 +584,9 @@ test("empty core returns 0 even when engine rows are missing from LanceDB", asyn
     }),
   }));
 
-  assert.equal(repaired, 0);
+  assert.equal(repaired.completion_state, "partial_failure");
+  assert.equal(repaired.repair_failed, 1);
+  assert.equal(repaired.repaired, 0);
   assert.equal(addCalls, 0);
 });
 
@@ -586,7 +614,8 @@ test("empty engine dataset returns 0 and does not repair anything", async () => 
     }),
   });
 
-  assert.equal(repaired, 0);
+  assert.equal(repaired.completion_state, "complete");
+  assert.equal(repaired.repaired, 0);
   assert.equal(addCalls, 0);
 });
 
@@ -614,7 +643,8 @@ test("missing Engine DB keeps readonly behavior and returns 0 without creating t
         }),
       }),
     });
-    assert.equal(repaired, 0);
+    assert.equal(repaired.completion_state, "failed");
+    assert.equal(repaired.repaired, 0);
   } finally {
     console.warn = prevWarn;
   }
@@ -650,7 +680,8 @@ test("missing Engine schema returns 0 and does not initialize memory_confidence"
         }),
       }),
     });
-    assert.equal(repaired, 0);
+    assert.equal(repaired.completion_state, "failed");
+    assert.equal(repaired.repaired, 0);
   } finally {
     console.warn = prevWarn;
   }
@@ -709,8 +740,11 @@ test("orphan repair uses native readonly isolated Engine without attached schema
       }),
     }),
   }, async () => {
-    const repaired = await freshOrphanRepair.repairOrphanVectors();
-    assert.equal(repaired, 2);
+    const repaired = await freshOrphanRepair.repairOrphanVectors({
+      authorization: "stable-memory-identity-global-maintenance",
+    });
+    assert.equal(repaired.completion_state, "complete");
+    assert.equal(repaired.repaired, 2);
   }))));
 
   assert.equal(observations.length, 2);
@@ -760,7 +794,9 @@ test("repair failure warns and continues with later orphan rows", async () => {
         }),
       }),
     }));
-    assert.equal(repaired, 1);
+    assert.equal(repaired.completion_state, "partial_failure");
+    assert.equal(repaired.repair_failed, 1);
+    assert.equal(repaired.repaired, 1);
   } finally {
     console.warn = prevWarn;
   }
@@ -774,25 +810,31 @@ test("runtime override repairOrphanVectors still controls main flow", async () =
   const fixture = createFixture();
   let repairCalls = 0;
 
-  try {
-    await checkpoint.withRuntime({
-      workspaceDir: fixture.workspaceDir,
-      memoryDir: fixture.memoryDir,
-      coreDbPath: fixture.coreDbPath,
-      engineDbPath: fixture.engineDbPath,
-      timeZone: "Asia/Shanghai",
-      now: () => Date.parse("2026-06-18T09:10:11.000+08:00"),
-      readCheckpointRawLogs: () => [],
-      flushCheckpointRawLog: () => ({ ok: true }),
-      repairOrphanVectors: async () => {
-        repairCalls += 1;
-        return 7;
-      },
-      resolveConfigConflicts: () => 0,
-    }, () => checkpoint.main());
-  } catch (_) {
-    // main() should not throw here
-  }
+  await checkpoint.withRuntime({
+    checkpointSummaryMode: "legacy",
+    workspaceDir: fixture.workspaceDir,
+    memoryDir: fixture.memoryDir,
+    coreDbPath: fixture.coreDbPath,
+    engineDbPath: fixture.engineDbPath,
+    timeZone: "Asia/Shanghai",
+    now: () => Date.parse("2026-06-18T09:10:11.000+08:00"),
+    readCheckpointRawLogs: () => [],
+    flushCheckpointRawLog: () => ({ ok: true }),
+    syncCoreMemoryIndex: async ({ targetDate }) => ({
+      ok: true, index_invocation: { status: "succeeded" },
+      target_date_coverage: { status: "complete", target_date: targetDate,
+        path: `memory/smart-add/${targetDate}.md`, required_fingerprints: 1,
+        matched_fingerprints: 1, missing_fingerprints: 0 },
+    }),
+    reconcileSessionFlushManagedState: async () => ({
+      ok: true, target_date_input_complete: true, eligibleCoreRows: [],
+    }),
+    repairOrphanVectors: async () => {
+      repairCalls += 1;
+      return 7;
+    },
+    resolveConfigConflicts: () => 0,
+  }, () => checkpoint.main());
 
   assert.equal(repairCalls, 1);
 });

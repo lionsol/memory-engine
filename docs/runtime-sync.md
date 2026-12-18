@@ -129,9 +129,9 @@ clean reviewed source
   -> npm pack
   -> 在独立目录解包
   -> 补入 exact package-lock.json
-  -> Node 24 下 npm ci --omit=dev，允许受控 lifecycle scripts
-  -> better-sqlite3 :memory: smoke
-  -> disposable LanceDB smoke
+  -> 按部署指南核对 Node、ABI、编译工具与目标头文件
+  -> npm ci --omit=dev --ignore-scripts 后显式执行 npm run rebuild:sqlite:node24
+  -> npm run check:native 和 npm run check:release
   -> source/candidate parity=0
   -> 用 memory-engine-runtime-artifact-manifest-v1 精确绑定 candidate
   -> fresh C0/R0/D0 与安装前后数据身份门

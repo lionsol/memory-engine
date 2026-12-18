@@ -11,6 +11,7 @@ import {
 import { homedir } from "os";
 import { resolve } from "path";
 import Database from "better-sqlite3";
+import { ensureCoreStoreCompatibility } from "../lib/db/core-store.cjs";
 import { dateStrInTimeZone } from "../date-utils.js";
 import { getSmartAddTimeZone } from "../lib/config/helpers.js";
 import { detectOpenClawRuntime } from "./helpers/openclaw-runtime.js";
@@ -101,8 +102,12 @@ test("integration: sync-memory-index CLI ingests today's smart-add file", { skip
     assert.equal(parsed.today_smart_add_path, relPath);
   }
 
-  const db = new Database(dbPath, { readonly: true });
-  const row = db.prepare("SELECT COUNT(*) AS c FROM chunks WHERE path = ?").get(relPath);
-  db.close();
-  assert.ok((row?.c || 0) > 0, `expected indexed chunks for ${relPath}`);
+  const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+  try {
+    ensureCoreStoreCompatibility(db);
+    const row = db.prepare("SELECT COUNT(*) AS c FROM chunks WHERE path = ?").get(relPath);
+    assert.ok(row.c > 0, `expected indexed chunks for ${relPath}`);
+  } finally {
+    db.close();
+  }
 });

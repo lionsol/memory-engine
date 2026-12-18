@@ -8,6 +8,7 @@
 
 ```bash
 npm run check:native
+npm run check:release
 npm run check
 npm run test:integrity
 node --test test/docs-index.test.js test/readme-current-architecture.test.js test/public-current-state-contract.test.js
@@ -27,6 +28,12 @@ node --test --test-concurrency=2 test/memory-engine-add*.test.js test/nightly-li
 - 改动共享流水线还要跑 `test/auto-recall*.test.js`。检查预算取消后没有新一批 Canonical 查询，显式配置没有流入自动召回。
 - 写入测试关注部分正文、重复提交、保护待核对和事件幂等。Nightly 要覆盖超限整批拒绝、身份变化、失败回滚与 dry-run。
 - 仅在具备完整材料和进程隔离的环境运行 `npm test`。测试可能依赖历史 Git 对象、冻结语料、运行路径与时区。缺失前置条件要单独标注。
+
+## Checkpoint 测试边界
+
+- 独立检出的入口测试核对[工作区转发模板](../templates/workspace/scripts/session-checkpoint.js)。当目录布局为 `plugins/memory-engine` 时，同时检查工作区内实际的 `scripts/session-checkpoint.js`。模板本身不会被自动安装。
+- Legacy 摘要测试显式选择相应模式，并模拟索引完成和来源证据。默认派生摘要需另跑 `test/checkpoint-derived-*.test.cjs`。提供商请求均应使用模拟响应。不得为消除失败而放宽正文、身份、授权或范围检查。
+- 全局孤立向量修复只在临时库中显式授权。断言应区分未获授权、扫描失败、部分失败、仍有积压和已完成。修复数为零不能证明成功。
 
 ## 怎样判定新回归
 

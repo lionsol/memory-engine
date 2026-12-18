@@ -6,14 +6,16 @@
 
 ## 准备环境
 
-下列命令在仓库根目录执行。4G 使用 Node 24.19.0，模块 ABI 为 137。切换 Node 后重新安装原生依赖。先审查锁文件和依赖安装脚本，使用可丢弃的开发环境。
+下列命令在仓库根目录执行。4G 使用 Node 24.19.0，模块 ABI 为 137。切换 Node 后重新安装原生依赖。下列重建命令专用于[已验证的 Linux 工具链](deployment-guide.md)，需要 Node 24.8.0 编译头文件，运行时保持 24.19.0。先审查锁文件和依赖安装脚本，使用可丢弃的开发环境。
 
 ```bash
 git status --short
 git rev-parse HEAD
 node -p 'process.version + " ABI " + process.versions.modules'
-npm ci
+npm ci --ignore-scripts
+npm run rebuild:sqlite:node24
 npm run check:native
+npm run check:release
 ```
 
 `npm ci` 会重建当前检出的 node_modules。SQLite 预检应能打开内存库并执行查询。预检成功仍需做[压力和原生依赖验证](deployment-guide.md)。遇到 ABI 不匹配或进程崩溃先看[排障指南](troubleshooting.md)。

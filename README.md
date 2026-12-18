@@ -173,11 +173,13 @@ Console 和质量工具属于治理界面，不是绕过 action/service、DB gua
 
 ## 本地开发与运行时同步
 
-在独立检出目录使用 Node 24，先按[测试指南](docs/testing-guide.md)隔离运行数据。
+以下命令适用于[已验证的 Linux Node 24.19.0 工具链](docs/deployment-guide.md)。在独立检出目录按[测试指南](docs/testing-guide.md)隔离运行数据。
 
 ```bash
-npm ci
+npm ci --ignore-scripts
+npm run rebuild:sqlite:node24
 npm run check:native
+npm run check:release
 npm run check
 npm run test:integrity
 ```
