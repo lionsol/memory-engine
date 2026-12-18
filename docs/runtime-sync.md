@@ -1,14 +1,16 @@
 # Runtime Sync
 
+先按[发布与回滚检查表](deployment-guide.md)核验构建、运行资源和数据快照。下文的路径和阶段记录针对特定安装。新环境应通过实际检查确定路径，旧阶段的授权不延续到新候选。
+
 ## 当前运行边界
 
-memory-engine 的开发源码目录是：
+以下以历史安装为例。开发源码目录为
 
 ```text
 /home/lionsol/.openclaw/workspace/plugins/memory-engine
 ```
 
-OpenClaw 当前安装并由 Gateway 加载的运行副本是：
+该安装的 Gateway 运行副本为
 
 ```text
 /home/lionsol/.openclaw/extensions/memory-engine

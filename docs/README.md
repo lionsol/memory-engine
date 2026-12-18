@@ -12,6 +12,17 @@
 2. 哪些文档是现行约束，哪些只是设计、审计或历史记录？
 3. 修改某个子系统前，应先阅读哪些文档？
 
+## 按开发任务开始
+
+| 任务 | 先读 | 进一步核对 |
+|---|---|---|
+| 建立开发环境 | [开发指南](development-guide.md) | [贡献流程](../CONTRIBUTING.md) · [测试与差分](testing-guide.md) |
+| 选择修改位置 | [架构与模块边界](architecture.md) | [3A 基线](phase3a-architecture-baseline.md) · [3G 验收](phase3g-architecture-closure.md) |
+| 调整显式搜索 | [检索流程](retrieval-pipeline.md) | [配置](configuration.md) · [Top-3 策略契约](explicit-search-strategy.md) |
+| 判断收益 | [4G 质量与性能基线](performance-baseline.md) | [评测契约](memory-engine-benchmark-v1.md) |
+| 交付与排障 | [部署检查表](deployment-guide.md) | [同步约束](runtime-sync.md) · [排障](troubleshooting.md) |
+| 了解演进 | [变更记录](../CHANGELOG.md) | [开发日志](devlog.md) · [后续工作](roadmap.md) |
+
 ## 文档权威层级
 
 发生冲突时，按以下顺序判断：
@@ -72,8 +83,8 @@
 
 ### 架构速览图
 
-- [`architecture.txt`](architecture.txt)：分层、源码/运行时/数据库关系的简略速览。
-- [`dataflow.txt`](dataflow.txt)：Recall、Write、Lifecycle 三条主流程的简略速览。
+- [`architecture.txt`](architecture.txt)：历史分层草图，现行结构见[开发架构](architecture.md)。
+- [`dataflow.txt`](dataflow.txt)：历史流程草图，现行检索见[检索流程](retrieval-pipeline.md)。
 
 这两个文件只用于快速导航，**不是完整或唯一的架构事实源**。涉及具体边界时，应回到上表中的 contract、ADR、policy 以及代码和测试。
 
