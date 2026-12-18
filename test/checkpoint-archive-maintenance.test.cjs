@@ -20,7 +20,7 @@ function makeArchive(revision, previousArchiveId = null) {
       items: [{ topic: "摘要" + revision, text: "派生概述" + revision, evidence: [units[0].id, units[1].id], corrects: [] }] } });
 }
 function episodeText(stored, body = locator.renderDerivedItemLines(stored).join("\n")) {
-  return "# Episode " + DATE + "\n\ngeneratedAt: 2026-10-30T00:00:00.000Z\nderivedSummary: "
+  return "# Episode " + stored.payload.input.target_date + "\n\ngeneratedAt: 2026-10-30T00:00:00.000Z\nderivedSummary: "
     + JSON.stringify({ archive_id: stored.archive_id, previous_archive_id: stored.payload.previous_archive_id })
     + "\n\n" + body + "\n";
 }
@@ -319,6 +319,9 @@ test("captured GPT archive can be backed up and traced without active sources or
 }, t => {
   const file = process.env.MEMORY_ENGINE_TEST_CHECKPOINT_ARCHIVE, bytes = fs.readFileSync(file);
   const stored = JSON.parse(bytes.toString("utf8")), f = fixture(t);
+  const targetDate = stored.payload.input.target_date;
+  assert.match(targetDate, /^\d{4}-\d{2}-\d{2}$/);
+  const filename = targetDate + ".md";
   // Replace only synthetic fixture data, never the captured source.
   fs.rmSync(f.memoryDir, { recursive: true });
   fs.mkdirSync(f.episodesDir, { recursive: true });
@@ -326,15 +329,18 @@ test("captured GPT archive can be backed up and traced without active sources or
   const all = new Map([[stored.archive_id, stored]]);
   let previous = stored.payload.previous_archive_id;
   while (previous !== null) {
+    assert.ok(!all.has(previous), "archive chain must be acyclic");
     const prior = archive.loadArchive(path.dirname(file), previous);
     all.set(previous, prior); previous = prior.payload.previous_archive_id;
   }
   for (const value of [...all.values()].reverse()) archive.persistArchive(directory, value);
-  fs.writeFileSync(f.episode, episodeText(stored));
+  fs.writeFileSync(path.join(f.episodesDir, filename), episodeText(stored));
   const result = run(f), payload = manifest(f, result);
   fs.rmSync(f.memoryDir, { recursive: true });
-  const entry = payload.episodes[0], text = fs.readFileSync(path.join(f.backupDir, "episode-objects", entry.sha256 + ".md"), "utf8");
-  const read = locator.resolveDerivedSnippet({ path: "memory/episodes/" + DATE + ".md", text },
+  const entry = payload.episodes.find(item => item.name === filename);
+  assert.ok(entry);
+  const text = fs.readFileSync(path.join(f.backupDir, "episode-objects", entry.sha256 + ".md"), "utf8");
+  const read = locator.resolveDerivedSnippet({ path: "memory/episodes/" + filename, text },
     { memoryDir: f.backupDir, purpose: "acceptance" });
   const units = new Set(), items = read.evidence.items;
   let occurrences = 0;

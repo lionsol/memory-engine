@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "
 import { resolve } from "path";
 import { homedir } from "os";
 import Database from "better-sqlite3";
+import { ensureCoreStoreCompatibility } from "../lib/db/core-store.cjs";
 import { addDaysLocal, localDateKey } from "../date-utils.js";
 import { detectOpenClawRuntime } from "./helpers/openclaw-runtime.js";
 
@@ -80,8 +81,12 @@ test("integration: sync ingests a new smart-add daily file", { skip: INTEGRATION
     throw e;
   }
 
-  const db = new Database(dbPath, { readonly: true });
-  const rows = db.prepare("SELECT id, path FROM chunks WHERE path = ? LIMIT 5").all(relPath);
-  db.close();
-  assert.ok(rows.length > 0, `expected indexed chunks for ${relPath}`);
+  const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+  try {
+    ensureCoreStoreCompatibility(db);
+    const row = db.prepare("SELECT COUNT(*) AS c FROM chunks WHERE path = ?").get(relPath);
+    assert.ok(row.c > 0, `expected indexed chunks for ${relPath}`);
+  } finally {
+    db.close();
+  }
 });
