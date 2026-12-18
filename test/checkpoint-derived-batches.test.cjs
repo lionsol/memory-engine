@@ -35,6 +35,80 @@ async function fixture(action) {
     () => action({ root, directory, episode, run }));
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
+test("checkpoint publishes all three items when the model echoes only input budget fields", async () => {
+  await fixture(async ({ directory, run }) => {
+    const logs = logsFor(Array.from({ length: 19 }, (_, index) => `来源 ${index} ` + "内容".repeat(640)));
+    const result = await run(logs, async request => {
+      const response = reply(request, { many: true });
+      response.summary.items = response.summary.items.slice(0, 3);
+      const packet = JSON.parse(request.prompt);
+      response.summary.summary_target_chars = packet.summary_target_chars;
+      response.summary.summary_max_chars = packet.summary_max_chars;
+      return response;
+    });
+    assert.equal(result.status, "valid_summary");
+    const stored = archive.loadArchive(directory, result.archive_id).payload;
+    assert.equal(stored.input.sources.length, 19);
+    assert.equal(stored.summary.items.length, 3);
+    assert.deepEqual(Object.keys(stored.summary).sort(), ["binding", "items", "target_date", "version"]);
+    assert.deepEqual(stored.batches.entries[0].ignored_summary_budget_fields,
+      ["summary_target_chars", "summary_max_chars"]);
+  });
+});
+
+test("checkpoint reuses a legacy schema-rejected reply with only budget echoes and replaces the fallback", async () => {
+  await fixture(async ({ directory, episode, run }) => {
+    const logs = logsFor(["保留首次模型回复"]);
+    let savedReply;
+    const failed = await run(logs, async request => {
+      savedReply = reply(request);
+      savedReply.summary.summary_target_chars = 8000;
+      savedReply.summary.summary_max_chars = 20000;
+      throw Object.assign(new Error("comparison_schema"), { code: "comparison_schema" });
+    });
+    assert.equal(failed.reason, "comparison_schema");
+    const jobPath = path.join(path.dirname(directory), "checkpoint-summary-jobs", failed.batches.job_id + ".json");
+    const legacy = JSON.parse(fs.readFileSync(jobPath, "utf8"));
+    legacy.entries[0].reply = savedReply;
+    legacy.entries[0].attempt_history[0].reply = savedReply;
+    fs.writeFileSync(jobPath, JSON.stringify(legacy));
+    const fallback = "fallback marker from the failed checkpoint";
+    fs.writeFileSync(episode, fallback);
+
+    let calls = 0;
+    const result = await run(logs, async () => { calls++; throw new Error("provider call would be redundant"); });
+    assert.equal(result.status, "valid_summary");
+    assert.equal(result.batches.job_id, failed.batches.job_id);
+    assert.equal(result.batches.calls, 0);
+    assert.equal(result.batches.reused, 1);
+    assert.equal(calls, 0);
+    assert.equal(fs.readFileSync(result.publication.backup, "utf8"), fallback);
+    assert.match(fs.readFileSync(episode, "utf8"), /derivedSummary: /);
+    const recovered = JSON.parse(fs.readFileSync(jobPath, "utf8")).entries[0];
+    assert.deepEqual(recovered.attempt_history, legacy.entries[0].attempt_history);
+    assert.deepEqual(recovered.raw_reply, savedReply);
+  });
+});
+
+test("budget echoes preserve the checkpoint schema and server-side output limit", async () => {
+  await fixture(async ({ episode, run }) => {
+    const unknown = await run(logsFor(["任意字段不能被剥离"]), async request => {
+      const response = reply(request);
+      response.summary.summary_max_chars = 50000;
+      response.summary.unexpected = true;
+      return response;
+    });
+    assert.equal(unknown.reason, "comparison_schema");
+    const overflow = await run(logsFor(["模型预算不得提高限制"]), async request => {
+      const response = reply(request, { text: "长".repeat(500) });
+      response.summary.summary_max_chars = 50000;
+      return response;
+    }, { summaryMaxChars: 200, summaryTargetChars: 100 });
+    assert.equal(overflow.reason, "comparison_summary_budget");
+    assert.equal(fs.readFileSync(episode, "utf8"), "OLD");
+  });
+});
+
 test("raw snapshot is readable before the first request and survives all batch failures", async () => {
   await fixture(async ({ root, directory, episode, run }) => {
     const logs = logsFor(["甲".repeat(5000), "乙".repeat(5000), "丙".repeat(5000)]);
