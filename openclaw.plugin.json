@@ -13,6 +13,21 @@
     "type": "object",
     "additionalProperties": false,
     "properties": {
+      "confidence": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "gateThresholdByCategory": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["final_score_min"],
+              "properties": { "final_score_min": { "type": "number", "minimum": 0 } }
+            }
+          }
+        }
+      },
       "archiveThreshold": {
         "type": "number",
         "default": 0.15,

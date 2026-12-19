@@ -1,3 +1,4 @@
+import { gateThresholdForCategory } from "./lib/memory-confidence.js";
 import {
   buildFtsFallbackQuery,
   buildLikeFallbackPatterns,
@@ -179,13 +180,15 @@ function hasRelaxedClassMatch(matched) {
     (matched.version.length > 0 && (matched.project.length > 0 || matched.semantic.length > 0));
 }
 
-export function shouldInjectCandidate(candidate, query, debug = null) {
+export function shouldInjectCandidate(candidate, query, config = null) {
   const row = candidate || {};
   const eligibility = evaluateAutoRecallEligibility(row);
   const category = String(row.category || "raw_log").toLowerCase();
   const path = String(row.path || "");
   const text = String(row.text || "");
-  const finalScore = Number(row.final_score ?? row.finalScore ?? row.rrf_score ?? 0);
+  const raw = row.final_score ?? row.finalScore ?? row.rrf_score;
+  const finalScore = typeof raw === "number" || (typeof raw === "string" && raw.trim())
+    ? Number(raw) : NaN;
   const metrics = buildCandidateGateMetrics(row, query);
   const isSessionCheckpoint = SESSION_CHECKPOINT_RE.test(`${path}\n${text}`);
   const isRelaxedSource =
@@ -194,6 +197,7 @@ export function shouldInjectCandidate(candidate, query, debug = null) {
     category === "episodic" ||
     isSessionCheckpoint;
   const minCoverage = isRelaxedSource ? 0.25 : 0.5;
+  const threshold = gateThresholdForCategory(category, minCoverage, config);
   const keyProfile = buildKeyTokenProfile(query);
   const keyMatch = matchKeyClasses(row, keyProfile);
   const matchedKeyClasses = keyMatch.matchedKeyClasses;
@@ -212,11 +216,18 @@ export function shouldInjectCandidate(candidate, query, debug = null) {
       allowed: eligibility.allowed,
       reinforcement_allowed: eligibility.reinforcement_allowed,
       ...metrics,
-      min_coverage: minCoverage,
+      threshold_used: threshold, min_coverage: minCoverage,
       final_score: finalScore,
     };
   }
 
+  if (!Number.isFinite(finalScore)) {
+    return {
+      inject: false, reason: "invalid_final_score", rejected_reason: "invalid_final_score",
+      allowed: false, reinforcement_allowed: false, deny_reasons: ["invalid_final_score"],
+      risk_reasons: eligibility.risk_reasons, ...metrics, threshold_used: threshold, min_coverage: minCoverage, final_score: null,
+    };
+  }
   if (keyProfile.applyClassGate) {
     const hasEnoughClasses = matchedKeyClasses.length >= 2;
     const rawLogRequiresVersion = category === "raw_log" && keyProfile.versionMatchers.length > 0;
@@ -234,7 +245,7 @@ export function shouldInjectCandidate(candidate, query, debug = null) {
         allowed: eligibility.allowed,
         reinforcement_allowed: eligibility.reinforcement_allowed,
         ...metrics,
-        min_coverage: minCoverage,
+        threshold_used: threshold, min_coverage: minCoverage,
         final_score: finalScore,
       };
     }
@@ -252,15 +263,15 @@ export function shouldInjectCandidate(candidate, query, debug = null) {
       allowed: eligibility.allowed,
       reinforcement_allowed: eligibility.reinforcement_allowed,
       ...metrics,
-      min_coverage: minCoverage,
+      threshold_used: threshold, min_coverage: minCoverage,
       final_score: finalScore,
     };
   }
   if (metrics.token_coverage < minCoverage && metrics.exact_bonus <= 0) {
     return {
       inject: false,
-      reason: isRelaxedSource ? "relaxed_source_low_coverage_no_exact" : "raw_log_low_coverage_no_exact",
-      rejected_reason: isRelaxedSource ? "relaxed_source_low_coverage_no_exact" : "raw_log_low_coverage_no_exact",
+      reason: isRelaxedSource ? "relaxed_source_low_coverage_no_exact" : `${category}_low_coverage_no_exact`,
+      rejected_reason: isRelaxedSource ? "relaxed_source_low_coverage_no_exact" : `${category}_low_coverage_no_exact`,
       matched_key_classes: matchedKeyClasses,
       matched_key_tokens: keyMatch.matched,
       deny_reasons: [],
@@ -268,43 +279,19 @@ export function shouldInjectCandidate(candidate, query, debug = null) {
       allowed: eligibility.allowed,
       reinforcement_allowed: eligibility.reinforcement_allowed,
       ...metrics,
-      min_coverage: minCoverage,
+      threshold_used: threshold, min_coverage: minCoverage,
       final_score: finalScore,
     };
   }
-  if (category === "raw_log" && finalScore < 0.05) {
+  if (threshold.final_score_min !== null && finalScore < threshold.final_score_min) {
+    const reason = category + "_final_score_below_minimum";
     return {
-      inject: false,
-      reason: "raw_log_final_score_below_minimum",
-      rejected_reason: "raw_log_final_score_below_minimum",
-      matched_key_classes: matchedKeyClasses,
-      matched_key_tokens: keyMatch.matched,
-      deny_reasons: [],
-      risk_reasons: eligibility.risk_reasons,
-      allowed: eligibility.allowed,
-      reinforcement_allowed: eligibility.reinforcement_allowed,
-      ...metrics,
-      min_coverage: minCoverage,
-      final_score: finalScore,
+      inject: false, reason, rejected_reason: reason, matched_key_classes: matchedKeyClasses,
+      matched_key_tokens: keyMatch.matched, deny_reasons: [], risk_reasons: eligibility.risk_reasons,
+      allowed: eligibility.allowed, reinforcement_allowed: false,
+      ...metrics, threshold_used: threshold, min_coverage: minCoverage, final_score: finalScore,
     };
   }
-  if (category === "episodic" && finalScore < 0.02) {
-    return {
-      inject: false,
-      reason: "episodic_final_score_below_minimum",
-      rejected_reason: "episodic_final_score_below_minimum",
-      matched_key_classes: matchedKeyClasses,
-      matched_key_tokens: keyMatch.matched,
-      deny_reasons: [],
-      risk_reasons: eligibility.risk_reasons,
-      allowed: eligibility.allowed,
-      reinforcement_allowed: eligibility.reinforcement_allowed,
-      ...metrics,
-      min_coverage: minCoverage,
-      final_score: finalScore,
-    };
-  }
-
   return {
     inject: true,
     reason: null,
@@ -316,7 +303,7 @@ export function shouldInjectCandidate(candidate, query, debug = null) {
     allowed: eligibility.allowed,
     reinforcement_allowed: eligibility.reinforcement_allowed,
     ...metrics,
-    min_coverage: minCoverage,
+    threshold_used: threshold, min_coverage: minCoverage,
     final_score: finalScore,
   };
 }

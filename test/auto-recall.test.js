@@ -735,3 +735,23 @@ test("SmartAdd path does not override actual raw-log and tool-output classificat
   assert.match(report.context, /withheld/i);
   assert.doesNotMatch(report.context, /2026-07-30 10:00:00|ERROR|Traceback|Object\.handle/);
 });
+
+test("plugin thresholds govern the decision and recorded minimum, including zero", async () => {
+  const { createMemoryEngineConfigContext } = await import("../lib/runtime/config-context.js");
+  for (const min of [0, 0.9]) {
+    const pluginConfig = { confidence: { gateThresholdByCategory: { raw_log: { final_score_min: min } } } };
+    const { config } = createMemoryEngineConfigContext({ pluginConfig });
+    const gate = shouldInjectCandidate({ category: "raw_log", text: "quartzneedle", final_score: 0.01 },
+      "quartzneedle", config.memoryEngineConfig);
+    assert.equal(gate.inject, min === 0);
+    assert.equal(gate.threshold_used.final_score_min, min);
+  }
+});
+
+test("invalid scores fail closed even without a category minimum", () => {
+  for (const final_score of [undefined, NaN, Infinity, -Infinity, "bad", "", false]) {
+    const gate = shouldInjectCandidate({ category: "preference", text: "quartzneedle", final_score }, "quartzneedle");
+    assert.equal(gate.inject, false);
+    assert.equal(gate.reason, "invalid_final_score");
+  }
+});

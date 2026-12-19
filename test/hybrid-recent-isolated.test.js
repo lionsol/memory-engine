@@ -755,3 +755,21 @@ test("isolated Recent shared selection preserves current Core rows and exposes b
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+import { calcRealtimeConf } from "../lib/memory-confidence.js";
+
+test("episode derives its score without repeating the conflict penalty", async () => {
+  await withFixture(({ core, engine }) => {
+    insertChunk(core, { id: "B", updatedAt: 1000, path: "memory/episodes/B.md", text: "alpha episodic" });
+    insertConfidence(engine, { id: "B", confidence: 0.9, category: "episodic", conflictFlag: 1 });
+  }, async paths => {
+    for (const recentAccessMode of ["legacy", "isolated"]) {
+      const { ctx } = await runRecent(paths, {
+        recentAccessMode, normalizeCandidate: row => normalizeExternalMemory(row, { nowSec: 1000, calcRealtimeConf }),
+      });
+      assert.equal(ctx.channels.recent[0].confidence, 0.4);
+      assert.equal(ctx.channels.episode[0].confidence, 0.4);
+      assert.ok(ctx.channels.episode[0].semantic_score > ctx.channels.recent[0].semantic_score);
+    }
+  });
+});

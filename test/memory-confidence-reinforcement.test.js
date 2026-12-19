@@ -566,3 +566,9 @@ test("cite rejects unserved, foreign, expired, absent, and missing-scope request
     for (const fixture of [unserved, foreign, expired, absent, missingScope]) fixture.close();
   }
 });
+
+test("clock rollback never increases base confidence", () => {
+  assert.equal(calcDecayedBaseConfidence({
+    confidence: 0.7, base_tau: 7, hit_count: 1, last_confidence_update: 200000,
+  }, 1000), 0.7);
+});
