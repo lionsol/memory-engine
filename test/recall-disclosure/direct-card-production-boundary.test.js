@@ -773,3 +773,94 @@ test("hook fills from rank four, reinforces a late V3 and reuses the same bindin
     assert.equal((await turn("revoked"))?.prependContext, undefined);
   } finally { fixture.close(); }
 });
+
+import { privateContent, operationalBlock, isBlocked, setDisclosureBlock } from "../../lib/recall/disclosure/owner-trust.js";
+import { evaluateAutoRecallRuntimeGate } from "../../lib/recall/auto-recall-runtime-gate.js";
+import { createOwnerDisclosureCommandHandler } from "../../lib/recall/disclosure/owner-disclosure-command.js";
+
+const direct = {
+  agentId: "main", trigger: "user", messageProvider: "webchat", sessionId: "synthetic", sessionKey: "agent:main:owner-trust",
+  channelContext: { ownerTrustOrigin: "control_ui_direct_v1", chat: { type: "direct" } },
+};
+const ownerEvent = { senderIsOwner: true };
+test("trust requires verified interactive route and never falls back to raw", () => {
+  const config = { disclosurePolicyMode:"owner_trust", agentAllowlist:["main"], cardFirstRuntime:{ enabled:true } };
+  const run = (ctx,event=ownerEvent,cfg=config) => evaluateAutoRecallRuntimeGate({ctx,event,config:cfg}).allowed;
+  assert.equal(run(direct),true);
+  for(const patch of [{sessionKey:"other"},{agentId:"edi"},{trigger:"cron"},{messageProvider:"telegram"},{chatType:"group"},
+    {channelContext:{}},{channelContext:{...direct.channelContext,chat:{type:"group"}}}])
+    assert.equal(run({...direct,...patch}),false);
+  assert.equal(run(direct,{}),false);
+  assert.equal(run(direct,ownerEvent,{...config,cardFirstRuntime:{enabled:false}}),false);
+});
+
+test("trust screens full source and distinguishes technical prose from logs", () => {
+  for (const s of ["密码：abcd","API_KEY=sample","a@example.invalid","13800138000","Bearer abcdefghijklmn",
+    "-----BEGIN PRIVATE KEY-----","#private","<!-- no-recall -->","银行卡号：4111111111111111","值班安排"])
+    assert.ok(privateContent(s));
+  assert.ok(!privateContent("讨论 API Key 和 password 轮换 /repo/file.js "+ "a".repeat(64)));
+  assert.ok(!operationalBlock("解决 TypeError 和 warn 问题 2026-08-09 13:20:26"));
+  for (const s of ["TypeError: invalid\n    at Object.foo","[ERROR] crash","stdout: raw","Traceback (most recent call last)"])
+    assert.ok(operationalBlock(s));
+});
+
+test("trust follows block, reindex, unblock and revocation without issuing a grant",async t=>{
+  const record={id:"a".repeat(64),text:"OpenClaw memory-engine 解决 TypeError 的经验"};
+  const f=createFixture({records:[record],attestIds:[]});
+  t.after(()=>f.close());
+  f.engineDb.exec("UPDATE memory_confidence SET is_protected=1");
+  const c=f.canonicalById.get(record.id);
+  const command=createOwnerDisclosureCommandHandler({
+    getCanonicalMemoryById:()=>({ok:true,memory:c}),
+    withEngineDbReadonly:fn=>fn(f.engineDb),withEngineDbWritable:fn=>fn(f.engineDb),
+  });
+  const execute=async(op,owner=true)=>JSON.parse((await command({args:op+" "+record.id,
+    isAuthorizedSender:true,senderIsOwner:owner})).text);
+  const run=async(opts={})=>evaluateDirectCardProductionBoundary({
+    event:ownerEvent,ctx:direct,runtimeAgentScope:"main",ownerTrust:true,
+    candidates:[f.candidateFor(record)],matcher:{visible:()=>true},
+    withHybridDbAccessScope:f.withHybridDbAccessScope,...opts});
+  assert.equal((await run({ownerTrust:false})).selected.length,0);
+  assert.equal((await run({ctx:{}})).selected.length,0);
+  const pass=await run();
+  assert.equal(pass.selected.length,1,JSON.stringify(pass.capabilityResults));
+  assert.equal((await run({matcher:{visible:()=>false}})).selected.length,0);
+  assert.equal(f.engineDb.prepare("SELECT count(*) n FROM disclosure_attestations").get().n,0);
+  assert.equal((await execute("block",false)).ok,false);
+  assert.equal((await execute("block")).do_not_disclose,true);
+  assert.ok(isBlocked(f.engineDb,{...c,memory_id:"new-id"},true));
+  assert.equal((await run()).selected.length,0);
+  assert.equal((await execute("unblock")).do_not_disclose,false);
+  assert.equal((await run()).selected.length,1);
+  const binding=buildOwnerDisclosurePreview(c).binding;
+  assertDisclosureAttestation(f.engineDb,binding,{now:100});
+  revokeDisclosureAttestation(f.engineDb,binding.attestation_id,{now:101});
+  assert.equal((await run()).selected.length,0);
+  f.engineDb.exec("DROP TABLE disclosure_blocks");
+  assert.equal((await run()).selected.length,0);
+});
+
+test("owner trust hook injects only on the verified UI turn and never on recovery", async t => {
+  const topic = "5.20+ memory-engine compatibility";
+  const id = "abcdef0123456789".repeat(4);
+  const records = [{id, text: "- [checkpoint-derived:v1 archive=" + "c".repeat(64) +
+    " item=2] " + topic + " supported"}];
+  const fixture = createFixture({records,attestIds:[]});
+  t.after(()=>fixture.close());
+  fixture.engineDb.exec("UPDATE memory_confidence SET is_protected=1");
+  const {lifecycle,hooks,hybridRuntimeContext} = hookFixture(fixture,records,{
+    disclosurePolicyMode:"owner_trust",agentAllowlist:["main"],topK:3,candidateTopK:8,
+  },true);
+  lifecycle.register(hybridRuntimeContext);
+  const before = hooks.find(h=>h.name==="before_prompt_build").handler;
+  const run = (runId,ctx) => before({prompt:topic,senderIsOwner:true,runId}, {...ctx,runId});
+  assert.equal((await run("recovery",{...direct,channelContext:undefined}))?.prependContext,undefined);
+  const output = (await run("interactive",direct))?.prependContext;
+  assert.match(output,/compatibility supported/);
+  assert.match(output,/no current permission/);
+  assert.doesNotMatch(output,/Owner-attested/);
+  const c = fixture.canonicalById.get(id);
+  setDisclosureBlock(fixture.engineDb,c,true);
+  assert.ok(isBlocked(fixture.engineDb,{...c,memory_id:"another",content_ref:{content_hash:"changed"}},true));
+  assert.equal((await run("blocked",direct))?.prependContext,undefined);
+});

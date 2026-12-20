@@ -57,6 +57,10 @@
             "default": false,
             "description": "Enable before_prompt_build auto recall injection"
           },
+          "disclosurePolicyMode": {
+            "type": "string",
+            "enum": ["strict_attestation", "owner_trust"]
+          },
           "candidateTopK": {
             "type": "integer",
             "minimum": 1,
