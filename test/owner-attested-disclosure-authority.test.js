@@ -609,3 +609,28 @@ test("Owner preview reports exact status and live blocks without granting author
     assert.equal(f.calls.writable, 2);
   } finally { f.db.close(); }
 });
+
+test("V3 requires a unique checkpoint locator, exact preview and independent grant", async () => {
+  const f = createCommandFixture();
+  try {
+    const line = i => "- [checkpoint-derived:v1 archive=" + "a".repeat(64) + " item=" + i + "] 主题：正文";
+    f.setCanonical(canonicalMemory({path: "memory/episodes/2026-11-30.md",
+      category: "episodic", text: line(8) + "\n" + line(9)}));
+    const run = async args => readReply(await f.handler(authContext(args)));
+    const base = await run("preview " + MEMORY_ID);
+    const a = await run("preview " + MEMORY_ID + " 8");
+    const b = await run("preview " + MEMORY_ID + " 9");
+    assert.equal(base.checkpoint_items.length, 2);
+    assert.equal(a.preview.payload.title, "主题");
+    assert.equal(a.preview.payload.summary, "正文");
+    assert.notEqual(a.preview.projection_hash, b.preview.projection_hash);
+    const grant = "assert " + MEMORY_ID + " " + a.preview.projection_hash;
+    assert.equal((await run(grant)).ok, false);
+    assert.equal((await run(grant + " 9")).ok, false);
+    assert.equal((await run(grant + " 8")).changed, true);
+    assert.equal((await run("preview " + MEMORY_ID + " 8")).eligibility.attestation_status, "active_exact");
+    assert.equal((await run("status " + MEMORY_ID)).attestations[0].policy_version, "direct_card_owner_attestation_v3");
+    assert.equal((await run("revoke " + a.preview.attestation_id)).ok, true);
+    assert.equal((await run("preview " + MEMORY_ID + " 8")).eligibility.attestation_status, "revoked");
+  } finally { f.db.close(); }
+});
