@@ -1,3 +1,5 @@
+import { createCardMatcher } from "../../lib/recall/card-match.js";
+import { revokeDisclosureAttestation } from "../../lib/recall/disclosure/owner-attestation.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import Database from "better-sqlite3";
@@ -696,4 +698,39 @@ test("fill beyond withheld candidates and limit injection and reinforcement toge
         indexes.slice(0,3).map(i => records[i].id));
     } finally { fixture.close(); }
   }
+});
+
+test("late item needs its own V3, cannot borrow a sibling, stale source or revoked grant", async () => {
+  const id = "late-episode";
+  const prefix = i => "- [checkpoint-derived:v1 archive=" + "b".repeat(64) + " item=" + i + "] ";
+  const text = prefix(1) + "kiwifruit " + "neutral ".repeat(100) + "\n" + prefix(2) + "Topic: zephyrneedle";
+  const f = createFixture({ records: [{ id, text }], attestIds: [id] });
+  try {
+    const c = f.canonicalById.get(id);
+    const row = f.candidateFor({ id, text: text.slice(0, 240) });
+    async function run(query) {
+      const matcher = createCardMatcher(query);
+      const match = matcher.match(row, c);
+      assert.equal(match.gate.inject, true);
+      return evaluateDirectCardProductionBoundary({
+        event: {senderIsOwner: true}, runtimeAgentScope: "edi", candidates: [row],
+        matcher, matches: new WeakMap([[row, match]]), withHybridDbAccessScope: f.withHybridDbAccessScope,
+      });
+    }
+    assert.equal((await run("kiwifruit")).selected.length, 1);
+    assert.equal((await run("zephyrneedle")).selected.length, 0);
+    const b = buildOwnerDisclosurePreview(c, "b".repeat(64) + ":2").binding;
+    assertDisclosureAttestation(f.engineDb, b);
+    const result = await run("zephyrneedle");
+    assert.equal(result.selected[0].card.summary, "zephyrneedle");
+    assert.doesNotMatch(JSON.stringify(result), /kiwifruit|neutral|archive=/);
+    revokeDisclosureAttestation(f.engineDb, b.attestation_id);
+    assert.equal((await run("zephyrneedle")).selected.length, 0);
+    const a = buildOwnerDisclosurePreview(c, "b".repeat(64) + ":1").binding;
+    assertDisclosureAttestation(f.engineDb, a);
+    revokeDisclosureAttestation(f.engineDb, a.attestation_id);
+    assert.equal((await run("kiwifruit")).selected.length, 0);
+    f.coreDb.prepare("UPDATE chunks SET text = ?").run(text + " changed");
+    assert.equal((await run("kiwifruit")).capabilityResults[0].reason, "canonical_evidence_mismatch");
+  } finally { f.close(); }
 });

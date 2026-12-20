@@ -56,12 +56,17 @@ function isInformativeFragment(fragment) {
   return tokens.some(token => !isBroadToken(token));
 }
 
-function buildCandidateGateMetrics(candidate, query) {
+export function prepareGateQuery(query) {
+  return {
+    informativeTerms: extractQueryTokens(query, 16).filter(token => !isBroadToken(token)),
+    exactFragments: extractExactQueryFragments(query, 8).filter(isInformativeFragment),
+    keyProfile: buildKeyTokenProfile(query),
+  };
+}
+
+function buildCandidateGateMetrics(candidate, { informativeTerms, exactFragments }) {
   const haystack = `${candidate?.path || ""}\n${candidate?.text || ""}`;
-  const queryTokens = extractQueryTokens(query, 16);
-  const informativeTerms = queryTokens.filter(token => !isBroadToken(token));
   const coverage = tokenCoverage(haystack, informativeTerms);
-  const exactFragments = extractExactQueryFragments(query, 8).filter(isInformativeFragment);
   const normalizedHaystack = haystack.toLowerCase();
   let exactHitCount = 0;
   for (const fragment of exactFragments) {
@@ -180,7 +185,7 @@ function hasRelaxedClassMatch(matched) {
     (matched.version.length > 0 && (matched.project.length > 0 || matched.semantic.length > 0));
 }
 
-export function shouldInjectCandidate(candidate, query, config = null) {
+export function shouldInjectCandidate(candidate, query, config = null, evidence = candidate, prepared = prepareGateQuery(query)) {
   const row = candidate || {};
   const eligibility = evaluateAutoRecallEligibility(row);
   const category = String(row.category || "raw_log").toLowerCase();
@@ -189,7 +194,7 @@ export function shouldInjectCandidate(candidate, query, config = null) {
   const raw = row.final_score ?? row.finalScore ?? row.rrf_score;
   const finalScore = typeof raw === "number" || (typeof raw === "string" && raw.trim())
     ? Number(raw) : NaN;
-  const metrics = buildCandidateGateMetrics(row, query);
+  const metrics = buildCandidateGateMetrics(evidence, prepared);
   const isSessionCheckpoint = SESSION_CHECKPOINT_RE.test(`${path}\n${text}`);
   const isRelaxedSource =
     path.startsWith("memory/smart-add/") ||
@@ -198,8 +203,8 @@ export function shouldInjectCandidate(candidate, query, config = null) {
     isSessionCheckpoint;
   const minCoverage = isRelaxedSource ? 0.25 : 0.5;
   const threshold = gateThresholdForCategory(category, minCoverage, config);
-  const keyProfile = buildKeyTokenProfile(query);
-  const keyMatch = matchKeyClasses(row, keyProfile);
+  const keyProfile = prepared.keyProfile;
+  const keyMatch = matchKeyClasses(evidence, keyProfile);
   const matchedKeyClasses = keyMatch.matchedKeyClasses;
   const classRejectReason = "insufficient_key_class_match";
 
