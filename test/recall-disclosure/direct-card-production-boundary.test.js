@@ -1,3 +1,5 @@
+import { batchReinforce } from "../../lib/memory-confidence.js";
+import { fillCanonicalHybridResults } from "../../lib/recall/hybrid/canonical-backfill.js";
 import { createCardMatcher } from "../../lib/recall/card-match.js";
 import { revokeDisclosureAttestation } from "../../lib/recall/disclosure/owner-attestation.js";
 import test from "node:test";
@@ -620,7 +622,7 @@ test("card mode uses actual selections for prependContext and injection telemetr
   }
 });
 
-function hookFixture(fixture, records, options = {}) {
+function hookFixture(fixture, records, options = {}, useCanonical = false) {
   const events = [];
   const hooks = [];
   const lifecycle = createAutoRecallHookLifecycle({
@@ -637,9 +639,9 @@ function hookFixture(fixture, records, options = {}) {
       cardFirstRuntime: { enabled: true },
     },
     recordMemoryEvent: event => events.push(event),
-    withDb: fn => fn({}),
+    withDb: fn => fn(fixture.engineDb),
     resolvePrefixes: (_db, ids) => ids,
-    batchReinforce: () => 0,
+    batchReinforce,
     now: () => 1_756_000_000_000,
     randomUUID: () => "direct-card-trace-001",
   });
@@ -658,8 +660,12 @@ function hookFixture(fixture, records, options = {}) {
       syncIndexIfNeeded: () => null,
       categoryMap: {},
       generateEmbedding: async () => [],
-      hybridSearch: async (_query, { topK }) => ({
-        results: candidates.slice(0, topK),
+      hybridSearch: async (_query, { topK }, runtime) => ({
+        results: useCanonical ? await fixture.withHybridDbAccessScope(access =>
+          fillCanonicalHybridResults(records.map(r => ({
+            ...r, text: r.text.slice(0, 600), finalScore: 0.6, sources: ["fts"],
+          })), topK, { ...access, onCanonical: runtime.onCanonical }).results
+        ) : candidates.slice(0, topK),
         debug: {
           query_stripped: "5.20+ memory-engine compatibility",
           strict_count: 2,
@@ -721,6 +727,7 @@ test("late item needs its own V3, cannot borrow a sibling, stale source or revok
     assert.equal((await run("zephyrneedle")).selected.length, 0);
     const b = buildOwnerDisclosurePreview(c, "b".repeat(64) + ":2").binding;
     assertDisclosureAttestation(f.engineDb, b);
+    assert.equal((await run("kiwifruit")).selected.length, 1);
     const result = await run("zephyrneedle");
     assert.equal(result.selected[0].card.summary, "zephyrneedle");
     assert.doesNotMatch(JSON.stringify(result), /kiwifruit|neutral|archive=/);
@@ -733,4 +740,36 @@ test("late item needs its own V3, cannot borrow a sibling, stale source or revok
     f.coreDb.prepare("UPDATE chunks SET text = ?").run(text + " changed");
     assert.equal((await run("kiwifruit")).capabilityResults[0].reason, "canonical_evidence_mismatch");
   } finally { f.close(); }
+});
+
+test("hook fills from rank four, reinforces a late V3 and reuses the same binding", async () => {
+  const prefix = i => "- [checkpoint-derived:v1 archive=" + "c".repeat(64) + " item=" + i + "] ";
+  const topic = "5.20+ memory-engine compatibility";
+  const id = "0123456789abcdef".repeat(4);
+  const records = ["one", "two", "three"].map(id => ({id, text: "irrelevant notes"}));
+  records.push({id, text: prefix(1) + "hidden ".repeat(110) + "\n" + prefix(2) + topic + " supported"});
+  const fixture = createFixture({records, attestIds: []});
+  try {
+    const c = fixture.canonicalById.get(id);
+    const {binding} = buildOwnerDisclosurePreview(c, "c".repeat(64) + ":2");
+    assertDisclosureAttestation(fixture.engineDb, binding);
+    const { lifecycle, hooks, events, hybridRuntimeContext } = hookFixture(fixture, records, {
+      topK: 3, candidateTopK: 8,
+    }, true);
+    lifecycle.register(hybridRuntimeContext);
+    const hook = name => hooks.find(h => h.name === name).handler;
+    const ctx = {agentId: "edi", trigger: "user", runId: "first", sessionId: "s"};
+    const turn = runId => hook("before_prompt_build")({
+      prompt: topic, senderIsOwner: true, ...ctx, runId,
+    }, {...ctx, runId});
+    const first = (await turn("first")).prependContext;
+    assert.match(first, /compatibility supported/);
+    assert.doesNotMatch(first, /archive=|hidden/);
+    assert.equal(events.find(e => e.event_type === "memory_injected").metadata_json.original_rank, 4);
+    await hook("before_agent_finalize")({lastAssistantMessage: "cited_memory_ids: " + JSON.stringify([id]), ...ctx}, ctx);
+    assert.equal(events.filter(e => e.event_type === "memory_reinforced").length, 1);
+    assert.equal((await turn("again")).prependContext, first);
+    revokeDisclosureAttestation(fixture.engineDb, binding.attestation_id);
+    assert.equal((await turn("revoked"))?.prependContext, undefined);
+  } finally { fixture.close(); }
 });
