@@ -864,3 +864,17 @@ test("owner trust hook injects only on the verified UI turn and never on recover
   assert.ok(isBlocked(fixture.engineDb,{...c,memory_id:"another",content_ref:{content_hash:"changed"}},true));
   assert.equal((await run("blocked",direct))?.prependContext,undefined);
 });
+
+test("trust hides home directory names, deduplicates overlapping previews and rejects isolated Han pairs", async t=>{
+  const records=["a","b"].map(x=>({id:x.repeat(64),text:"OpenClaw compatibility /home/exampleuser/demo"}));
+  const f=createFixture({records,attestIds:[]});
+  t.after(()=>f.close());
+  f.engineDb.exec("UPDATE memory_confidence SET is_protected=1");
+  const result=await evaluateDirectCardProductionBoundary({event:ownerEvent,ctx:direct,
+    runtimeAgentScope:"main",ownerTrust:true,candidates:records.map((r,i)=>f.candidateFor(r,i)),
+    matcher:{visible:()=>true},withHybridDbAccessScope:f.withHybridDbAccessScope});
+  assert.equal(result.selected.length,1);
+  assert.doesNotMatch(JSON.stringify(result.selected),/exampleuser/);
+  const m=createCardMatcher("恢复配置".repeat(25)+"保持");
+  assert.equal(m.visible(f.candidateFor(records[0]),{title:"保持",summary:"历史条约"},false,true),false);
+});
