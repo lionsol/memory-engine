@@ -496,57 +496,7 @@ test("card mode uses actual selections for prependContext and injection telemetr
     },
   ];
   const fixture = createFixture({ attestIds: [records[0].id], records });
-  const events = [];
-  const hooks = [];
-  const lifecycle = createAutoRecallHookLifecycle({
-    api: {
-      config: null,
-      on(name, handler, options) {
-        hooks.push({ name, handler, options });
-      },
-    },
-    autoRecallConfig: {
-      enabled: true,
-      topK: 2,
-      cardFirstRuntime: { enabled: true },
-    },
-    recordMemoryEvent: event => events.push(event),
-    withDb: fn => fn({}),
-    resolvePrefixes: (_db, ids) => ids,
-    batchReinforce: () => 0,
-    now: () => 1_756_000_000_000,
-    randomUUID: () => "direct-card-trace-001",
-  });
-  const candidates = records.map((record, index) => fixture.candidateFor(record, index));
-  const hybridRuntimeContext = createHybridRuntimeContext({
-    dataAccess: {
-      withDb: fn => fn({}),
-      withHybridDbAccessScope: fixture.withHybridDbAccessScope,
-      getLancedbTable: () => null,
-      getLancedbRuntime: async () => ({ table: null, readyState: "ready" }),
-      getMemorySearchManager: async () => ({ manager: null, error: null }),
-    },
-    retrievalPolicy: {
-      apiConfig: null,
-      calcRealtimeConf: () => 0.8,
-      syncIndexIfNeeded: () => null,
-      categoryMap: {},
-      generateEmbedding: async () => [],
-      hybridSearch: async () => ({
-        results: candidates,
-        debug: {
-          query_stripped: "5.20+ memory-engine compatibility",
-          strict_count: 2,
-          fallback_count: 0,
-          post_rerank_topK: candidates.map(candidate => ({ id: candidate.id, score: candidate.final_score })),
-        },
-      }),
-    },
-    telemetry: {
-      recordMemoryEvent: event => events.push(event),
-    },
-  });
-
+  const { events, hooks, lifecycle, hybridRuntimeContext } = hookFixture(fixture, records);
   try {
     lifecycle.register(hybridRuntimeContext);
     const beforePrompt = hooks.find(item => item.name === "before_prompt_build").handler;
@@ -665,5 +615,85 @@ test("card mode uses actual selections for prependContext and injection telemetr
     assert.doesNotMatch(JSON.stringify(boundaryDebug.metadata_json), /stack|source_text|canonical_source/u);
   } finally {
     fixture.close();
+  }
+});
+
+function hookFixture(fixture, records, options = {}) {
+  const events = [];
+  const hooks = [];
+  const lifecycle = createAutoRecallHookLifecycle({
+    api: {
+      config: null,
+      on(name, handler, options) {
+        hooks.push({ name, handler, options });
+      },
+    },
+    autoRecallConfig: {
+      enabled: true,
+      topK: 2,
+      ...options,
+      cardFirstRuntime: { enabled: true },
+    },
+    recordMemoryEvent: event => events.push(event),
+    withDb: fn => fn({}),
+    resolvePrefixes: (_db, ids) => ids,
+    batchReinforce: () => 0,
+    now: () => 1_756_000_000_000,
+    randomUUID: () => "direct-card-trace-001",
+  });
+  const candidates = records.map((record, index) => fixture.candidateFor(record, index));
+  const hybridRuntimeContext = createHybridRuntimeContext({
+    dataAccess: {
+      withDb: fn => fn({}),
+      withHybridDbAccessScope: fixture.withHybridDbAccessScope,
+      getLancedbTable: () => null,
+      getLancedbRuntime: async () => ({ table: null, readyState: "ready" }),
+      getMemorySearchManager: async () => ({ manager: null, error: null }),
+    },
+    retrievalPolicy: {
+      apiConfig: null,
+      calcRealtimeConf: () => 0.8,
+      syncIndexIfNeeded: () => null,
+      categoryMap: {},
+      generateEmbedding: async () => [],
+      hybridSearch: async (_query, { topK }) => ({
+        results: candidates.slice(0, topK),
+        debug: {
+          query_stripped: "5.20+ memory-engine compatibility",
+          strict_count: 2,
+          fallback_count: 0,
+          post_rerank_topK: candidates.map(candidate => ({ id: candidate.id, score: candidate.final_score })),
+        },
+      }),
+    },
+    telemetry: {
+      recordMemoryEvent: event => events.push(event),
+    },
+  });
+
+  return { lifecycle, hooks, hybridRuntimeContext, events };
+}
+
+
+test("fill beyond withheld candidates and limit injection and reinforcement together", async () => {
+  const records = Array.from({length: 8}, (_, i) => ({ id: "shared-prefix-000" + i }));
+  for (const indexes of [[7], [3,4,5,6,7], [], [0,1,2,3,4,5,6,7]]) {
+    const fixture = createFixture({records, attestIds: indexes.map(i => records[i].id)});
+    try {
+      const { lifecycle, hooks, events, hybridRuntimeContext } = hookFixture(fixture, records, {
+        topK: 3, candidateTopK: 8,
+      });
+      lifecycle.register(hybridRuntimeContext);
+      const result = await hooks.find(h => h.name === "before_prompt_build").handler({
+        prompt: "5.20+ memory-engine compatibility", senderIsOwner: true, runId: "pool", sessionId: "s",
+      }, {agentId: "edi", trigger: "user", runId: "pool", sessionId: "s"});
+      const injected = events.filter(e => e.event_type === "memory_injected");
+      assert.deepEqual(injected.map(e => e.metadata_json.original_rank), indexes.slice(0,3).map(i => i+1));
+      assert.equal(events.filter(e => e.event_type === "memory_candidate_retrieved").length, 8);
+      assert.deepEqual(records.filter(r => result?.prependContext?.includes(r.id)).map(r => r.id),
+        indexes.slice(0,3).map(i => records[i].id));
+      if (indexes.length) assert.deepEqual(lifecycle.turnState.getTurnState("pool").reinforcementAllowedExactIds,
+        indexes.slice(0,3).map(i => records[i].id));
+    } finally { fixture.close(); }
   }
 });

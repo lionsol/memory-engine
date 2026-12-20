@@ -57,6 +57,12 @@
             "default": false,
             "description": "Enable before_prompt_build auto recall injection"
           },
+          "candidateTopK": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 32,
+            "description": "Card candidates before filtering. Defaults to topK and must be at least topK."
+          },
           "topK": {
             "type": "integer",
             "minimum": 1,
