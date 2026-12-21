@@ -617,6 +617,61 @@ test("R3-shaped answer-bearing lines 80-108 are eligible", async () => {
 });
 
 
+test("Core keeps a boundary surrogate pair in the next coarse segment but the current fine segment", () => {
+  const { resolveMultiEntrySessionFlush } = require("../lib/checkpoint/smart-add-entry-identity.js");
+  const headers = [
+    "## first", "Category: raw_log", "Provenance: session_flush", "a".repeat(310),
+    "## second", "Category: raw_log", "Provenance: session_flush",
+  ];
+  for (const [prefix, fine] of [["a".repeat(1599), false], ["中".repeat(399), true]]) {
+    const source = [...headers, prefix + "🚀尾部"].join("\n");
+    const row = { start_line: 4, end_line: 8 };
+    const span = headers.slice(3).join("\n") + "\n" + prefix;
+    const accepted = span + (fine ? "🚀" : "");
+    const rejected = span + (fine ? "" : "🚀");
+    assert.deepEqual(resolveMultiEntrySessionFlush({ ...row, text: accepted }, source), ["first", "second"]);
+    assert.equal(resolveMultiEntrySessionFlush({ ...row, text: rejected }, source), null);
+  }
+});
+
+test("session-flush accepts only complete Core chunks around a split 1627-character line", () => {
+  const path = "memory/smart-add/2026-12-20.md";
+  const lines = [
+    "## first", "Category: raw_log", "Provenance: session_flush", "a".repeat(310),
+    "## second", "Category: raw_log", "Provenance: session_flush",
+    "中".repeat(1200) + "文".repeat(400) + "尾".repeat(27),
+    "## third", "Category: raw_log", "Provenance: session_flush", "end",
+  ];
+  // Captured boundaries from chunkMarkdown({ tokens: 400, overlap: 80 }).
+  const left = [...lines.slice(3, 7), "中".repeat(400)].join("\n");
+  const right = ["文".repeat(400), "尾".repeat(27), ...lines.slice(8)].join("\n");
+  const rows = [
+    { id: "left", path, start_line: 4, end_line: 8, text: left },
+    { id: "right", path, start_line: 8, end_line: 12, text: right },
+  ];
+  const fixture = createFixture({
+    sourceFiles: { [path]: lines.join("\n") },
+    coreRows: [
+      ...rows,
+      { ...rows[0], id: "short", text: left.slice(0, -1) },
+      { ...rows[0], id: "stale", text: left.slice(0, -1) + "旧" },
+      { ...rows[1], id: "joined", text: right.replace("\n", "") },
+      { ...rows[1], id: "shifted", start_line: 7 },
+      { ...rows[1], id: "fragment", text: "尾".repeat(27) },
+    ],
+  });
+  try {
+    const result = collectEligibleSessionFlushCoreRows({
+      getRuntimeImpl: () => ({ workspaceDir: fixture.workspaceDir }),
+      withCoreDb: fn => isolatedDbs.withCoreDbReadonly(fn, { coreDbPath: fixture.coreDbPath }),
+    });
+    assert.equal(result.ambiguous_chunk_count, 5);
+    assert.deepEqual(Object.fromEntries(result.eligibleCoreRows.map(r => [r.id, r.source_entry_ids])), {
+      left: ["first", "second"], right: ["second", "third"],
+    });
+  } finally { fixture.cleanup(); }
+});
+
 test("verified session-flush spans preserve every source entry and reject stale text", () => {
   const path = "memory/smart-add/2026-11-11.md";
   const source = [
