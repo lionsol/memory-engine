@@ -342,3 +342,27 @@ test("isolated Hybrid accepts a valid external canonical result", async () => {
   assert.equal(result.results[0].hits, 0);
   assert.equal(result.debug.canonical_result_projection.resolved_count, 1);
 });
+
+import { shouldInjectCandidate } from "../auto-recall.js";
+
+test("canonical lifecycle gates protected memories without extending public JSON", () => {
+  for (const [field, reason] of [["archived", "archived"], ["conflict", "conflict_flag"]]) {
+    const canonical = canonicalMemory();
+    canonical.lifecycle[field] = true;
+    canonical.lifecycle.protected = true;
+    const result = projectHybridResultFromCanonical({ id: TOP_ID, text: "quartzneedle", finalScore: 1 }, canonical);
+    assert.equal(shouldInjectCandidate(result, "quartzneedle").reason, reason);
+    assert.equal(Object.hasOwn(JSON.parse(JSON.stringify(result)), reason === "archived" ? "is_archived" : reason), false);
+  }
+});
+
+import { fuseChannels } from "../lib/recall/hybrid/fusion.js";
+
+test("external archive signal survives fusion as an AutoRecall veto only", () => {
+  const canonical = canonicalMemory({ management: "external" });
+  const { fused } = fuseChannels({ recent: [{ id: TOP_ID, text: "quartzneedle",
+    confidence_mode: "external", is_archived: 1 }] }, { nowSec: 1000, rrfK: 60 });
+  const result = projectHybridResultFromCanonical(fused[0], canonical);
+  assert.equal(result.confidence_mode, "external");
+  assert.equal(shouldInjectCandidate(result, "quartzneedle").reason, "archived");
+});

@@ -644,3 +644,12 @@ test("DIRECT_CARD diagnostics use an explicit bounded whitelist", () => {
   assert.equal(Object.hasOwn(metadata, "card_payload"), false);
   assert.equal(Object.hasOwn(metadata, "canonical_source"), false);
 });
+
+import { ownerIdentityStatus } from "../lib/recall/auto-recall-debug-metadata.js";
+
+test("bounded Owner telemetry distinguishes explicit denial, missing and invalid evidence", () => {
+  for (const [event, status] of [[{}, "missing_owner_field"], [{ senderIsOwner: null }, "invalid_owner_field"],
+    [{ senderIsOwner: false }, "explicit_non_owner"], [{ senderIsOwner: true }, "authenticated_owner"]]) {
+    assert.equal(ownerIdentityStatus(event), status);
+  }
+});

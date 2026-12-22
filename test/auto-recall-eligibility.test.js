@@ -138,6 +138,15 @@ test("suspected_tool_output still takes precedence over dreaming artifact deny",
   const eligibility = evaluateAutoRecallEligibility(candidate);
 
   assert.equal(eligibility.allowed, false);
-  assert.deepEqual(eligibility.deny_reasons, ["denied_by_suspected_tool_output"]);
+  assert.deepEqual(eligibility.deny_reasons, ["denied_by_suspected_tool_output", "denied_by_dreaming_artifact"]);
   assert.equal(eligibility.reinforcement_allowed, false);
+});
+
+test("mixed signals retain all risks and low coverage reports the actual category", () => {
+  const candidate = { sample_buckets: ["suspected_tool_output", "dreaming_maintenance_log", "raw_log_leak"] };
+  const result = evaluateAutoRecallEligibility(candidate);
+  assert.equal(result.deny_reasons.length, 2);
+  assert.deepEqual(result.risk_reasons, ["risk_raw_log_leak_review_required"]);
+  assert.equal(shouldInjectCandidate({ category: "preference", final_score: 1, text: "other" },
+    "quartzneedle").reason, "preference_low_coverage_no_exact");
 });

@@ -1,3 +1,7 @@
+import { batchReinforce } from "../../lib/memory-confidence.js";
+import { fillCanonicalHybridResults } from "../../lib/recall/hybrid/canonical-backfill.js";
+import { createCardMatcher } from "../../lib/recall/card-match.js";
+import { revokeDisclosureAttestation } from "../../lib/recall/disclosure/owner-attestation.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import Database from "better-sqlite3";
@@ -496,57 +500,7 @@ test("card mode uses actual selections for prependContext and injection telemetr
     },
   ];
   const fixture = createFixture({ attestIds: [records[0].id], records });
-  const events = [];
-  const hooks = [];
-  const lifecycle = createAutoRecallHookLifecycle({
-    api: {
-      config: null,
-      on(name, handler, options) {
-        hooks.push({ name, handler, options });
-      },
-    },
-    autoRecallConfig: {
-      enabled: true,
-      topK: 2,
-      cardFirstRuntime: { enabled: true },
-    },
-    recordMemoryEvent: event => events.push(event),
-    withDb: fn => fn({}),
-    resolvePrefixes: (_db, ids) => ids,
-    batchReinforce: () => 0,
-    now: () => 1_756_000_000_000,
-    randomUUID: () => "direct-card-trace-001",
-  });
-  const candidates = records.map((record, index) => fixture.candidateFor(record, index));
-  const hybridRuntimeContext = createHybridRuntimeContext({
-    dataAccess: {
-      withDb: fn => fn({}),
-      withHybridDbAccessScope: fixture.withHybridDbAccessScope,
-      getLancedbTable: () => null,
-      getLancedbRuntime: async () => ({ table: null, readyState: "ready" }),
-      getMemorySearchManager: async () => ({ manager: null, error: null }),
-    },
-    retrievalPolicy: {
-      apiConfig: null,
-      calcRealtimeConf: () => 0.8,
-      syncIndexIfNeeded: () => null,
-      categoryMap: {},
-      generateEmbedding: async () => [],
-      hybridSearch: async () => ({
-        results: candidates,
-        debug: {
-          query_stripped: "5.20+ memory-engine compatibility",
-          strict_count: 2,
-          fallback_count: 0,
-          post_rerank_topK: candidates.map(candidate => ({ id: candidate.id, score: candidate.final_score })),
-        },
-      }),
-    },
-    telemetry: {
-      recordMemoryEvent: event => events.push(event),
-    },
-  });
-
+  const { events, hooks, lifecycle, hybridRuntimeContext } = hookFixture(fixture, records);
   try {
     lifecycle.register(hybridRuntimeContext);
     const beforePrompt = hooks.find(item => item.name === "before_prompt_build").handler;
@@ -666,4 +620,261 @@ test("card mode uses actual selections for prependContext and injection telemetr
   } finally {
     fixture.close();
   }
+});
+
+function hookFixture(fixture, records, options = {}, useCanonical = false) {
+  const events = [];
+  const hooks = [];
+  const lifecycle = createAutoRecallHookLifecycle({
+    api: {
+      config: null,
+      on(name, handler, options) {
+        hooks.push({ name, handler, options });
+      },
+    },
+    autoRecallConfig: {
+      enabled: true,
+      topK: 2,
+      ...options,
+      cardFirstRuntime: { enabled: true },
+    },
+    recordMemoryEvent: event => events.push(event),
+    withDb: fn => fn(fixture.engineDb),
+    resolvePrefixes: (_db, ids) => ids,
+    batchReinforce,
+    now: () => 1_756_000_000_000,
+    randomUUID: () => "direct-card-trace-001",
+  });
+  const candidates = records.map((record, index) => fixture.candidateFor(record, index));
+  const hybridRuntimeContext = createHybridRuntimeContext({
+    dataAccess: {
+      withDb: fn => fn({}),
+      withHybridDbAccessScope: fixture.withHybridDbAccessScope,
+      getLancedbTable: () => null,
+      getLancedbRuntime: async () => ({ table: null, readyState: "ready" }),
+      getMemorySearchManager: async () => ({ manager: null, error: null }),
+    },
+    retrievalPolicy: {
+      apiConfig: null,
+      calcRealtimeConf: () => 0.8,
+      syncIndexIfNeeded: () => null,
+      categoryMap: {},
+      generateEmbedding: async () => [],
+      hybridSearch: async (_query, { topK }, runtime) => ({
+        results: useCanonical ? await fixture.withHybridDbAccessScope(access =>
+          fillCanonicalHybridResults(records.map(r => ({
+            ...r, text: r.text.slice(0, 600), finalScore: 0.6, sources: ["fts"],
+          })), topK, { ...access, onCanonical: runtime.onCanonical }).results
+        ) : candidates.slice(0, topK),
+        debug: {
+          query_stripped: "5.20+ memory-engine compatibility",
+          strict_count: 2,
+          fallback_count: 0,
+          post_rerank_topK: candidates.map(candidate => ({ id: candidate.id, score: candidate.final_score })),
+        },
+      }),
+    },
+    telemetry: {
+      recordMemoryEvent: event => events.push(event),
+    },
+  });
+
+  return { lifecycle, hooks, hybridRuntimeContext, events };
+}
+
+
+test("fill beyond withheld candidates and limit injection and reinforcement together", async () => {
+  const records = Array.from({length: 8}, (_, i) => ({ id: "shared-prefix-000" + i }));
+  for (const indexes of [[7], [3,4,5,6,7], [], [0,1,2,3,4,5,6,7]]) {
+    const fixture = createFixture({records, attestIds: indexes.map(i => records[i].id)});
+    try {
+      const { lifecycle, hooks, events, hybridRuntimeContext } = hookFixture(fixture, records, {
+        topK: 3, candidateTopK: 8,
+      });
+      lifecycle.register(hybridRuntimeContext);
+      const result = await hooks.find(h => h.name === "before_prompt_build").handler({
+        prompt: "5.20+ memory-engine compatibility", senderIsOwner: true, runId: "pool", sessionId: "s",
+      }, {agentId: "edi", trigger: "user", runId: "pool", sessionId: "s"});
+      const injected = events.filter(e => e.event_type === "memory_injected");
+      assert.deepEqual(injected.map(e => e.metadata_json.original_rank), indexes.slice(0,3).map(i => i+1));
+      assert.equal(events.filter(e => e.event_type === "memory_candidate_retrieved").length, 8);
+      assert.deepEqual(records.filter(r => result?.prependContext?.includes(r.id)).map(r => r.id),
+        indexes.slice(0,3).map(i => records[i].id));
+      if (indexes.length) assert.deepEqual(lifecycle.turnState.getTurnState("pool").reinforcementAllowedExactIds,
+        indexes.slice(0,3).map(i => records[i].id));
+    } finally { fixture.close(); }
+  }
+});
+
+test("late item needs its own V3, cannot borrow a sibling, stale source or revoked grant", async () => {
+  const id = "late-episode";
+  const prefix = i => "- [checkpoint-derived:v1 archive=" + "b".repeat(64) + " item=" + i + "] ";
+  const text = prefix(1) + "kiwifruit " + "neutral ".repeat(100) + "\n" + prefix(2) + "Topic: zephyrneedle";
+  const f = createFixture({ records: [{ id, text }], attestIds: [id] });
+  try {
+    const c = f.canonicalById.get(id);
+    const row = f.candidateFor({ id, text: text.slice(0, 240) });
+    async function run(query) {
+      const matcher = createCardMatcher(query);
+      const match = matcher.match(row, c);
+      assert.equal(match.gate.inject, true);
+      return evaluateDirectCardProductionBoundary({
+        event: {senderIsOwner: true}, runtimeAgentScope: "edi", candidates: [row],
+        matcher, matches: new WeakMap([[row, match]]), withHybridDbAccessScope: f.withHybridDbAccessScope,
+      });
+    }
+    assert.equal((await run("kiwifruit")).selected.length, 1);
+    assert.equal((await run("zephyrneedle")).selected.length, 0);
+    const b = buildOwnerDisclosurePreview(c, "b".repeat(64) + ":2").binding;
+    assertDisclosureAttestation(f.engineDb, b);
+    assert.equal((await run("kiwifruit")).selected.length, 1);
+    const result = await run("zephyrneedle");
+    assert.equal(result.selected[0].card.summary, "zephyrneedle");
+    assert.doesNotMatch(JSON.stringify(result), /kiwifruit|neutral|archive=/);
+    revokeDisclosureAttestation(f.engineDb, b.attestation_id);
+    assert.equal((await run("zephyrneedle")).selected.length, 0);
+    const a = buildOwnerDisclosurePreview(c, "b".repeat(64) + ":1").binding;
+    assertDisclosureAttestation(f.engineDb, a);
+    revokeDisclosureAttestation(f.engineDb, a.attestation_id);
+    assert.equal((await run("kiwifruit")).selected.length, 0);
+    f.coreDb.prepare("UPDATE chunks SET text = ?").run(text + " changed");
+    assert.equal((await run("kiwifruit")).capabilityResults[0].reason, "canonical_evidence_mismatch");
+  } finally { f.close(); }
+});
+
+test("hook fills from rank four, reinforces a late V3 and reuses the same binding", async () => {
+  const prefix = i => "- [checkpoint-derived:v1 archive=" + "c".repeat(64) + " item=" + i + "] ";
+  const topic = "5.20+ memory-engine compatibility";
+  const id = "0123456789abcdef".repeat(4);
+  const records = ["one", "two", "three"].map(id => ({id, text: "irrelevant notes"}));
+  records.push({id, text: prefix(1) + "hidden ".repeat(110) + "\n" + prefix(2) + topic + " supported"});
+  const fixture = createFixture({records, attestIds: []});
+  try {
+    const c = fixture.canonicalById.get(id);
+    const {binding} = buildOwnerDisclosurePreview(c, "c".repeat(64) + ":2");
+    assertDisclosureAttestation(fixture.engineDb, binding);
+    const { lifecycle, hooks, events, hybridRuntimeContext } = hookFixture(fixture, records, {
+      topK: 3, candidateTopK: 8,
+    }, true);
+    lifecycle.register(hybridRuntimeContext);
+    const hook = name => hooks.find(h => h.name === name).handler;
+    const ctx = {agentId: "edi", trigger: "user", runId: "first", sessionId: "s"};
+    const turn = runId => hook("before_prompt_build")({
+      prompt: topic, senderIsOwner: true, ...ctx, runId,
+    }, {...ctx, runId});
+    const first = (await turn("first")).prependContext;
+    assert.match(first, /compatibility supported/);
+    assert.doesNotMatch(first, /archive=|hidden/);
+    assert.equal(events.find(e => e.event_type === "memory_injected").metadata_json.original_rank, 4);
+    await hook("before_agent_finalize")({lastAssistantMessage: "cited_memory_ids: " + JSON.stringify([id]), ...ctx}, ctx);
+    assert.equal(events.filter(e => e.event_type === "memory_reinforced").length, 1);
+    assert.equal((await turn("again")).prependContext, first);
+    revokeDisclosureAttestation(fixture.engineDb, binding.attestation_id);
+    assert.equal((await turn("revoked"))?.prependContext, undefined);
+  } finally { fixture.close(); }
+});
+
+import { privateContent, operationalBlock, isBlocked, setDisclosureBlock } from "../../lib/recall/disclosure/owner-trust.js";
+import { evaluateAutoRecallRuntimeGate } from "../../lib/recall/auto-recall-runtime-gate.js";
+import { createOwnerDisclosureCommandHandler } from "../../lib/recall/disclosure/owner-disclosure-command.js";
+
+const direct = {
+  agentId: "main", trigger: "user", messageProvider: "webchat", sessionId: "synthetic", sessionKey: "agent:main:owner-trust",
+  channelContext: { ownerTrustOrigin: "control_ui_direct_v1", chat: { type: "direct" } },
+};
+const ownerEvent = { senderIsOwner: true };
+test("trust requires verified interactive route and never falls back to raw", () => {
+  const config = { disclosurePolicyMode:"owner_trust", agentAllowlist:["main"], cardFirstRuntime:{ enabled:true } };
+  const run = (ctx,event=ownerEvent,cfg=config) => evaluateAutoRecallRuntimeGate({ctx,event,config:cfg}).allowed;
+  assert.equal(run(direct),true);
+  for(const patch of [{sessionKey:"other"},{agentId:"edi"},{trigger:"cron"},{messageProvider:"telegram"},{chatType:"group"},
+    {channelContext:{}},{channelContext:{...direct.channelContext,chat:{type:"group"}}}])
+    assert.equal(run({...direct,...patch}),false);
+  assert.equal(run(direct,{}),false);
+  assert.equal(run(direct,ownerEvent,{...config,cardFirstRuntime:{enabled:false}}),false);
+});
+
+test("trust screens full source and distinguishes technical prose from logs", () => {
+  for (const s of ["密码：abcd","API_KEY=sample","a@example.invalid","13800138000","Bearer abcdefghijklmn",
+    "-----BEGIN PRIVATE KEY-----","#private","<!-- no-recall -->","银行卡号：4111111111111111","值班安排"])
+    assert.ok(privateContent(s));
+  assert.ok(!privateContent("讨论 API Key 和 password 轮换 /repo/file.js "+ "a".repeat(64)));
+  assert.ok(!operationalBlock("解决 TypeError 和 warn 问题 2026-08-09 13:20:26"));
+  for (const s of ["TypeError: invalid\n    at Object.foo","[ERROR] crash","stdout: raw","Traceback (most recent call last)"])
+    assert.ok(operationalBlock(s));
+});
+
+test("trust follows block, reindex, unblock and revocation without issuing a grant",async t=>{
+  const record={id:"a".repeat(64),text:"OpenClaw memory-engine 解决 TypeError 的经验"};
+  const f=createFixture({records:[record],attestIds:[]});
+  t.after(()=>f.close());
+  f.engineDb.exec("UPDATE memory_confidence SET is_protected=1");
+  const c=f.canonicalById.get(record.id);
+  const command=createOwnerDisclosureCommandHandler({
+    getCanonicalMemoryById:()=>({ok:true,memory:c}),
+    withEngineDbReadonly:fn=>fn(f.engineDb),withEngineDbWritable:fn=>fn(f.engineDb),
+  });
+  const execute=async(op,owner=true)=>JSON.parse((await command({args:op+" "+record.id,
+    isAuthorizedSender:true,senderIsOwner:owner})).text);
+  const run=async(opts={})=>evaluateDirectCardProductionBoundary({
+    event:ownerEvent,ctx:direct,runtimeAgentScope:"main",ownerTrust:true,
+    candidates:[f.candidateFor(record)],matcher:{visible:()=>true},
+    withHybridDbAccessScope:f.withHybridDbAccessScope,...opts});
+  assert.equal((await run({ownerTrust:false})).selected.length,0);
+  assert.equal((await run({ctx:{}})).selected.length,0);
+  const pass=await run();
+  assert.equal(pass.selected.length,1,JSON.stringify(pass.capabilityResults));
+  assert.equal((await run({matcher:{visible:()=>false}})).selected.length,0);
+  assert.equal(f.engineDb.prepare("SELECT count(*) n FROM disclosure_attestations").get().n,0);
+  assert.equal((await execute("block",false)).ok,false);
+  assert.equal((await execute("block")).do_not_disclose,true);
+  assert.ok(isBlocked(f.engineDb,{...c,memory_id:"new-id"},true));
+  assert.equal((await run()).selected.length,0);
+  assert.equal((await execute("unblock")).do_not_disclose,false);
+  assert.equal((await run()).selected.length,1);
+  const binding=buildOwnerDisclosurePreview(c).binding;
+  assertDisclosureAttestation(f.engineDb,binding,{now:100});
+  revokeDisclosureAttestation(f.engineDb,binding.attestation_id,{now:101});
+  assert.equal((await run()).selected.length,0);
+  f.engineDb.exec("DROP TABLE disclosure_blocks");
+  assert.equal((await run()).selected.length,0);
+});
+
+test("owner trust hook injects only on the verified UI turn and never on recovery", async t => {
+  const topic = "5.20+ memory-engine compatibility";
+  const id = "abcdef0123456789".repeat(4);
+  const records = [{id, text: "- [checkpoint-derived:v1 archive=" + "c".repeat(64) +
+    " item=2] " + topic + " supported"}];
+  const fixture = createFixture({records,attestIds:[]});
+  t.after(()=>fixture.close());
+  fixture.engineDb.exec("UPDATE memory_confidence SET is_protected=1");
+  const {lifecycle,hooks,hybridRuntimeContext} = hookFixture(fixture,records,{
+    disclosurePolicyMode:"owner_trust",agentAllowlist:["main"],topK:3,candidateTopK:8,
+  },true);
+  lifecycle.register(hybridRuntimeContext);
+  const before = hooks.find(h=>h.name==="before_prompt_build").handler;
+  const run = (runId,ctx) => before({prompt:topic,senderIsOwner:true,runId}, {...ctx,runId});
+  assert.equal((await run("recovery",{...direct,channelContext:undefined}))?.prependContext,undefined);
+  const output = (await run("interactive",direct))?.prependContext;
+  assert.match(output,/compatibility supported/);
+  assert.match(output,/no current permission/);
+  assert.doesNotMatch(output,/Owner-attested/);
+  const c = fixture.canonicalById.get(id);
+  setDisclosureBlock(fixture.engineDb,c,true);
+  assert.ok(isBlocked(fixture.engineDb,{...c,memory_id:"another",content_ref:{content_hash:"changed"}},true));
+  assert.equal((await run("blocked",direct))?.prependContext,undefined);
+});
+
+test("trust hides home directory names, deduplicates overlapping previews and rejects isolated Han pairs", async t=>{
+  const records=["a","b"].map(x=>({id:x.repeat(64),text:"OpenClaw compatibility /home/exampleuser/demo"}));
+  const f=createFixture({records,attestIds:[]});
+  t.after(()=>f.close());
+  f.engineDb.exec("UPDATE memory_confidence SET is_protected=1");
+  const result=await evaluateDirectCardProductionBoundary({event:ownerEvent,ctx:direct,
+    runtimeAgentScope:"main",ownerTrust:true,candidates:records.map((r,i)=>f.candidateFor(r,i)),
+    matcher:{visible:()=>true},withHybridDbAccessScope:f.withHybridDbAccessScope});
+  assert.equal(result.selected.length,1);
+  assert.doesNotMatch(JSON.stringify(result.selected),/exampleuser/);
+  const m=createCardMatcher("恢复配置".repeat(25)+"保持");
+  assert.equal(m.visible(f.candidateFor(records[0]),{title:"保持",summary:"历史条约"},false,true),false);
 });

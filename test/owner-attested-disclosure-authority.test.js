@@ -527,8 +527,110 @@ test("stale Owner preview hash produces no write", async () => {
     )));
     assert.deepEqual(stale, { ok: false, reason: "projection_hash_mismatch" });
     assert.equal(fixture.calls.writable, writesBefore);
-    assert.equal(fixture.calls.readonly, 0);
+    assert.equal(fixture.calls.readonly, 1);
   } finally {
     fixture.db.close();
   }
+});
+
+import { batchReinforce } from "../lib/memory-confidence.js";
+import { computeDisclosureAttestationId, revokeDisclosureAttestation } from "../lib/recall/disclosure/owner-attestation.js";
+import { evaluateDirectCardCapability } from "../lib/recall/disclosure/disclosure-capability.js";
+
+test("Owner binding survives reinforcement while live risk and revocation still block", () => {
+  const db = new Database(":memory:");
+  try {
+    ensureMemoryEngineTables(db);
+    db.prepare("INSERT INTO memory_confidence(chunk_id,confidence,category) VALUES(?,0.8,'project')").run(MEMORY_ID);
+    const base = canonicalMemory();
+    const { binding, artifact } = buildOwnerDisclosurePreview(base);
+    const provider = createDisclosureAttestationAuthorityProvider({ withEngineDbReadonly: fn => fn(db) });
+    assertDisclosureAttestation(db, binding);
+    function check(patch, expected) {
+      const canonicalMemory = { ...base, lifecycle: { ...base.lifecycle, ...patch } };
+      const next = buildOwnerDisclosurePreview(canonicalMemory);
+      assert.deepEqual(next.artifact.payload, artifact.payload);
+      assert.deepEqual(next.binding, binding);
+      const input = { canonicalMemory, projectionArtifact: next.artifact };
+      const attestationEvidence = provider.getSafeToDiscloseEvidence(input);
+      assert.equal(evaluateDirectCardCapability({
+        ...input, attestationEvidence, event: { senderIsOwner: true }, runtimeAgentScope: "main",
+      }).reason, expected);
+    }
+    check({}, "all_direct_card_authorities_pass");
+    for (let i = 0; i < 10; i++) {
+      batchReinforce(db, [MEMORY_ID], 1755907200 + i);
+      const row = db.prepare("SELECT confidence,hit_count FROM memory_confidence").get();
+      assert.ok(row.confidence > 0.8);
+      check(row, "all_direct_card_authorities_pass");
+    }
+    check({ confidence: 0.19 }, "unsafe_risk");
+    check({ conflict: true }, "unsafe_risk");
+    check({ archived: true }, "blocked_lifecycle");
+    revokeDisclosureAttestation(db, binding.attestation_id);
+    check({}, "attestation_not_active");
+  } finally { db.close(); }
+});
+
+test("V1 bindings remain manageable but cannot authorize V2 or be reasserted", () => {
+  const db = new Database(":memory:");
+  try {
+    ensureDisclosureAttestationsTable(db);
+    const b = buildOwnerDisclosurePreview(canonicalMemory()).binding;
+    const old = { ...b, projection_adapter_version: "owner_attestable_canonical_card_v1",
+      policy_version: "direct_card_owner_attestation_v1" };
+    old.attestation_id = computeDisclosureAttestationId(old);
+    assert.notEqual(b.attestation_id, old.attestation_id);
+    assert.throws(() => assertDisclosureAttestation(db, old));
+    const row = { ...old, state: "active", asserted_at: 100, revoked_at: null, created_at: 100, updated_at: 100 };
+    const keys = Object.keys(row);
+    db.prepare(`INSERT INTO disclosure_attestations (${keys}) VALUES (${keys.map(() => "?")})`).run(...Object.values(row));
+    assert.equal(validateDisclosureAttestationRecord(row).valid, true);
+    assert.equal(validateDisclosureAttestationRecord(row, b, { activeOnly: true }).valid, false);
+    assert.equal(revokeDisclosureAttestation(db, old.attestation_id).changed, true);
+  } finally { db.close(); }
+});
+
+test("Owner preview reports exact status and live blocks without granting authority", async () => {
+  const f = createCommandFixture();
+  const preview = async () => readReply(await f.handler(authContext(`preview ${MEMORY_ID}`)));
+  try {
+    const first = await preview();
+    assert.equal(first.eligibility.attestation_status, "missing");
+    assert.equal(f.calls.writable, 0);
+    const result = readReply(await f.handler(authContext(`assert ${MEMORY_ID} ${first.preview.projection_hash}`)));
+    assert.equal((await preview()).eligibility.attestation_status, "active_exact");
+    f.setCanonical({ ...f.canonical, lifecycle: { ...f.canonical.lifecycle, conflict: true } });
+    assert.deepEqual((await preview()).eligibility.blocking_reasons, ["unsafe_risk"]);
+    await f.handler(authContext(`revoke ${result.attestation.attestation_id}`));
+    assert.equal((await preview()).eligibility.attestation_status, "revoked");
+    f.setCanonical(canonicalMemory({ text: "Updated project decision." }));
+    assert.equal((await preview()).eligibility.attestation_status, "binding_changed");
+    assert.equal(f.calls.writable, 2);
+  } finally { f.db.close(); }
+});
+
+test("V3 requires a unique checkpoint locator, exact preview and independent grant", async () => {
+  const f = createCommandFixture();
+  try {
+    const line = i => "- [checkpoint-derived:v1 archive=" + "a".repeat(64) + " item=" + i + "] 主题：正文";
+    f.setCanonical(canonicalMemory({path: "memory/episodes/2026-11-30.md",
+      category: "episodic", text: line(8) + "\n" + line(9)}));
+    const run = async args => readReply(await f.handler(authContext(args)));
+    const base = await run("preview " + MEMORY_ID);
+    const a = await run("preview " + MEMORY_ID + " 8");
+    const b = await run("preview " + MEMORY_ID + " 9");
+    assert.equal(base.checkpoint_items.length, 2);
+    assert.equal(a.preview.payload.title, "主题");
+    assert.equal(a.preview.payload.summary, "正文");
+    assert.notEqual(a.preview.projection_hash, b.preview.projection_hash);
+    const grant = "assert " + MEMORY_ID + " " + a.preview.projection_hash;
+    assert.equal((await run(grant)).ok, false);
+    assert.equal((await run(grant + " 9")).ok, false);
+    assert.equal((await run(grant + " 8")).changed, true);
+    assert.equal((await run("preview " + MEMORY_ID + " 8")).eligibility.attestation_status, "active_exact");
+    assert.equal((await run("status " + MEMORY_ID)).attestations[0].policy_version, "direct_card_owner_attestation_v3");
+    assert.equal((await run("revoke " + a.preview.attestation_id)).ok, true);
+    assert.equal((await run("preview " + MEMORY_ID + " 8")).eligibility.attestation_status, "revoked");
+  } finally { f.db.close(); }
 });
