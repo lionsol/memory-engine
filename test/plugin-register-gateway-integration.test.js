@@ -138,7 +138,7 @@ test("plugin register warns once before registering product surfaces for invalid
     assert.deepEqual(tools.sort(), ["memory_engine", "memory_engine_get", "memory_engine_search"]);
     assert.deepEqual(hooks, ["before_tool_call"]);
     assert.deepEqual(commands.map(command => command.name), ["memory-disclosure"]);
-    assert.equal(commands[0].description, "Owner-authenticated preview and exact attestation management for disclosure cards.");
+    assert.equal(commands[0].description, "Owner disclosure cards: preview, assert, status, revoke, block, unblock, block-status.");
     assert.equal(commands[0].requireAuth, true);
     assert.deepEqual(commands[0].requiredScopes, ["operator.write"]);
     assert.equal(commands[0].exposeSenderIsOwner, true);

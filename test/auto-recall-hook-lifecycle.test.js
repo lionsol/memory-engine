@@ -431,3 +431,18 @@ test("DIRECT_CARD await shares the request budget and discards a late decision",
   assert.equal(fixture.events.some(event => event.event_type === "memory_injected"), false);
   assert.equal(fixture.events.some(event => event.event_type === "recall_completed"), false);
 });
+
+test("rejected candidate sharing a display prefix cannot overwrite accepted gate decision", async () => {
+  const f = createLifecycle({ autoRecallConfig: { enabled: true, topK: 2 } });
+  const first = { id: "abcdef1234567890", memory_id: "abcdef1234567890-first",
+    text: "quartzneedle", category: "episodic", final_score: 1, sources: ["fts"] };
+  const second = { ...first, memory_id: "abcdef1234567890-second", conflict_flag: 1 };
+  f.lifecycle.register(createHybridContext(f.events, async () => ({
+    results: [first, second], debug: { query_stripped: "quartzneedle" },
+  })));
+  const ctx = { agentId: "edi", trigger: "user", runId: "run-prefix", sessionId: "session-allowed" };
+  await f.hooks.find(item => item.name === "before_prompt_build").handler({
+    ...ctx, prompt: "please find the quartzneedle project decision",
+  }, ctx);
+  assert.deepEqual(f.lifecycle.turnState.getTurnState(ctx.runId)?.reinforcementAllowedExactIds, [first.memory_id]);
+});

@@ -243,7 +243,7 @@ export default definePluginEntry({
 
     api.registerCommand({
       name: "memory-disclosure",
-      description: "Owner-authenticated preview and exact attestation management for disclosure cards.",
+      description: "Owner disclosure cards: preview, assert, status, revoke, block, unblock, block-status.",
       acceptsArgs: true,
       requireAuth: true,
       requiredScopes: ["operator.write"],
